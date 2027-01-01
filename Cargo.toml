@@ -9,3 +9,7 @@ version = "0.1.0"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# The reference tests grow whole soups, which takes minutes without optimization.
+[profile.test]
+opt-level = 3
