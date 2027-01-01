@@ -1,0 +1,9 @@
+[package]
+name = "eigenlife"
+description = "An engine for growing self-replicating programs, matching the original Computational Life code (arXiv 2406.19108) byte for byte"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+rayon = "1"
+brotli = "9"

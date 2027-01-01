@@ -1,8 +1,8 @@
 [package]
-name = "bff-render"
+name = "eigenlife-render"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-bff-core = { path = "../bff-core" }
+eigenlife = { path = "../eigenlife" }
 egui = "0.31"

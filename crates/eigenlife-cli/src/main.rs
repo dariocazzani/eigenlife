@@ -1,4 +1,4 @@
-//! `bff` — run, sweep, and inspect the BFF computational-life soup.
+//! `eigenlife`: grow, sweep and inspect soups of programs.
 
 use std::fs;
 use std::io::{self, Write};
@@ -7,13 +7,13 @@ use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 
-use bff_core::lang::{self, PROG_LEN};
-use bff_core::metrics;
-use bff_core::soup::{self, Config, Soup, DEFAULT_MUTATION_PROB};
-use bff_core::spatial::{SpatialConfig, SpatialSoup};
+use eigenlife::lang::{self, PROG_LEN};
+use eigenlife::metrics;
+use eigenlife::soup::{self, Config, Soup, DEFAULT_MUTATION_PROB};
+use eigenlife::spatial::{SpatialConfig, SpatialSoup};
 
 #[derive(Parser)]
-#[command(name = "bff", about = "Computational life (arXiv 2406.19108) in Rust")]
+#[command(name = "eigenlife", about = "Grow self-replicating programs from random bytes")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -151,7 +151,7 @@ fn selfrep(a: SelfRepArgs) {
         mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
         step_budget: lang::STEP_BUDGET,
         trace: false,
-        backend: bff_core::soup::Backend::Bff,
+        backend: eigenlife::soup::Backend::Bff,
     };
     let mut sim = Soup::new(cfg);
     for e in 0..a.epoch {
@@ -162,23 +162,23 @@ fn selfrep(a: SelfRepArgs) {
     let seed = a.seed;
     let scored: Vec<(usize, u64)> = (0..num)
         .into_par_iter()
-        .map(|i| (i, bff_core::selfrep::check_self_rep(&soup, i, num, seed)))
+        .map(|i| (i, eigenlife::selfrep::check_self_rep(&soup, i, num, seed)))
         .collect();
     let reps: Vec<(usize, u64)> = scored
         .into_iter()
-        .filter(|(_, s)| *s >= bff_core::selfrep::K_SELFREP_THRESHOLD)
+        .filter(|(_, s)| *s >= eigenlife::selfrep::K_SELFREP_THRESHOLD)
         .collect();
     println!(
         "epoch {} (seed {}): {}/{} programs self-replicate (score >= {})",
-        a.epoch, seed, reps.len(), num, bff_core::selfrep::K_SELFREP_THRESHOLD
+        a.epoch, seed, reps.len(), num, eigenlife::selfrep::K_SELFREP_THRESHOLD
     );
     let lim = if a.show == 0 { reps.len() } else { a.show.min(reps.len()) };
     for &(i, s) in reps.iter().take(lim) {
         let tape = &soup[i * PROG_LEN..(i + 1) * PROG_LEN];
-        let view = bff_core::text::bff_view(tape).unwrap_or_default();
+        let view = eigenlife::text::bff_view(tape).unwrap_or_default();
         println!(
             "  [{i}] score={s}  bff={view}  b64={}",
-            bff_core::text::base64(tape)
+            eigenlife::text::base64(tape)
         );
     }
 }
@@ -237,10 +237,10 @@ fn spatial(a: SpatialArgs) {
     );
 }
 
-fn backend(name: &str) -> bff_core::soup::Backend {
+fn backend(name: &str) -> eigenlife::soup::Backend {
     match name {
-        "subleq" => bff_core::soup::Backend::RSubleq4,
-        _ => bff_core::soup::Backend::Bff,
+        "subleq" => eigenlife::soup::Backend::RSubleq4,
+        _ => eigenlife::soup::Backend::Bff,
     }
 }
 

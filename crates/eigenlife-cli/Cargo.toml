@@ -1,14 +1,14 @@
 [package]
-name = "bff-cli"
-description = "CLI for the BFF computational-life simulation"
+name = "eigenlife-cli"
+description = "Grow soups of self-replicating programs from the command line"
 edition.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "bff"
+name = "eigenlife"
 path = "src/main.rs"
 
 [dependencies]
-bff-core = { path = "../bff-core" }
+eigenlife = { path = "../eigenlife" }
 clap = { version = "4", features = ["derive"] }
 rayon = "1"

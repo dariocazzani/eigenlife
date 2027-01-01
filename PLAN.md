@@ -31,12 +31,14 @@ It has to keep three promises, and a test will hold it to each:
 
 **You can use:** today's app under its new name, a demo whose controls work, and a README you can trust.
 
-- [ ] Commit the unfinished self-replicator check (`self-rep`).
-- [ ] Make the demo's settings work. They only apply when the page loads, so switching to Spatial does nothing.
-- [ ] Fix the takeover detector, which also fires on lifeless soups. Rerun the 24 soups and correct the README.
-- [ ] Rename the repo, crates, command and demo address.
-- [ ] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
-- [ ] Check the engine against the original code's soups on every push. Today that was only done by hand.
+- [x] Commit the unfinished self-replicator check (`self-rep`).
+- [x] Make the demo's settings work, and keep the page responsive once life takes over.
+- [x] Fix the takeover detector, which also fired on lifeless soups, and correct the README.
+- [ ] Rerun the 24 soups and add how many came alive.
+- [x] Rename the crates and the command.
+- [ ] Rename the GitHub repo, which moves the demo to its new address.
+- [x] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
+- [x] Check the engine against the original code's soups on every push. That used to be done by hand.
 
 **Done when** switching to Spatial in the demo starts a grid soup, and one wrong byte fails the build.
 

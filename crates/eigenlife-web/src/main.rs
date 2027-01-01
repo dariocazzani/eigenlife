@@ -1,17 +1,17 @@
-//! bff-web: the primordial soup in the browser (eframe → wasm).
+//! eigenlife-web: the primordial soup in the browser (eframe → wasm).
 //!
-//! Mirrors the native dashboard (bff-dash) panel-for-panel — toolbar,
+//! Mirrors the native dashboard (eigenlife-dash) panel-for-panel — toolbar,
 //! experiment settings, legend, status, close-up + dominant genome sidebar,
 //! four vital-sign charts — minus Replay (no filesystem in a browser).
-//! All rendering comes from `bff-render` so the two front-ends cannot drift.
+//! All rendering comes from `eigenlife-render` so the two front-ends cannot drift.
 
 use std::time::Duration;
 
-use bff_core::lang::STEP_BUDGET;
-use bff_core::metrics;
-use bff_core::soup::{self, Config, Soup};
-use bff_core::spatial::{SpatialConfig, SpatialSoup};
-use bff_render::{
+use eigenlife::lang::STEP_BUDGET;
+use eigenlife::metrics;
+use eigenlife::soup::{self, Config, Soup};
+use eigenlife::spatial::{SpatialConfig, SpatialSoup};
+use eigenlife_render::{
     byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
     MUTED, PRELIFE,
 };
@@ -193,7 +193,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Computational Life").strong());
+                ui.label(egui::RichText::new("Eigenlife").strong());
                 ui.add_space(8.0);
                 if ui.selectable_label(!self.settings.spatial, "Live").clicked() {
                     self.settings.spatial = false;
@@ -310,7 +310,7 @@ impl eframe::App for App {
                         );
                     }
                 });
-                if let Some(s) = bff_render::bff_view(&tape) {
+                if let Some(s) = eigenlife_render::bff_view(&tape) {
                     ui.label(egui::RichText::new(s).monospace().size(13.0).color(LIFE));
                 }
             });
@@ -483,7 +483,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]),
         ..Default::default()
     };
-    eframe::run_native("bff-web", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("eigenlife-web", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
 
 #[cfg(target_arch = "wasm32")]
