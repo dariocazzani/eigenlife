@@ -125,7 +125,7 @@ impl Language {
     pub fn from_text(text: &str) -> Result<Self, String> {
         let (mut title, mut about) = (String::from("Custom"), String::new());
         let mut bff = Bff::new();
-        let mut zeros = None;
+        let mut zeros = Vec::new();
         let mut replicator = None;
         for (i, line) in text.lines().enumerate() {
             let at = |e: String| format!("line {}: {e}", i + 1);
@@ -142,7 +142,7 @@ impl Language {
                 "title" => title = rest.into(),
                 "about" => about = rest.into(),
                 "heads" if rest == "tape" => bff.heads_on_tape = true,
-                "zero" => zeros = Some(bytes(rest).map_err(at)?),
+                "zero" => zeros.extend(bytes(rest).map_err(at)?),
                 "replicator" | "mirrored" => replicator = Some((i + 1, word, rest)),
                 _ => {
                     let op = Op::ALL
@@ -153,7 +153,10 @@ impl Language {
                 }
             }
         }
-        bff.finish(&zeros.unwrap_or(vec![0]))?;
+        if zeros.is_empty() {
+            zeros.push(0);
+        }
+        bff.finish(&zeros)?;
         let mut language = Language {
             title,
             about,
@@ -167,6 +170,9 @@ impl Language {
                 .read(code)
                 .map_err(|e| format!("line {line}: {e}"))?;
             language.mirrored = word == "mirrored";
+            if language.mirrored && language.replicator.len() > PROGRAM / 2 {
+                return Err(format!("line {line}: only half of a mirrored program fits"));
+            }
         }
         Ok(language)
     }
@@ -223,22 +229,25 @@ impl Language {
 
     /// The same, with `None` where there is room for data.
     fn read(&self, text: &str) -> Result<Vec<Option<u8>>, String> {
-        let bff = matches!(self.kind, Kind::Bff(_));
-        let symbol = |c| match c {
+        let symbol = |bff: &Bff, c| match c {
             '_' => Some(None),
-            '0' => Some(Some(0)),
+            '0' => Some((0..=255).find(|&b| bff.is_zero(b))),
             _ => (0..=255).find(|&b| self.symbol(b) == Some(c)).map(Some),
         };
         let number = |word: &str| word.parse().ok().filter(|n| (-128..=255).contains(n));
         let mut program = Vec::new();
         for word in text.split_whitespace() {
-            let symbols: Option<Vec<_>> = word.chars().map(symbol).collect();
-            if let Some(symbols) = symbols.filter(|_| bff) {
+            let symbols: Option<Vec<_>> = match &self.kind {
+                // By itself, 0 is a number like any other.
+                Kind::Bff(bff) if word != "0" => word.chars().map(|c| symbol(bff, c)).collect(),
+                _ => None,
+            };
+            if let Some(symbols) = symbols {
                 program.extend(symbols);
             } else if let Some(n) = number(word) {
                 program.push(Some(n as i16 as u8));
             } else {
-                let takes = if bff {
+                let takes = if matches!(self.kind, Kind::Bff(_)) {
                     "symbols and numbers"
                 } else {
                     "numbers"
@@ -269,7 +278,8 @@ impl Language {
         if let Kind::Subleq { .. } = self.kind {
             return Self::numbers(program);
         }
-        let symbol = |&b: &u8| self.symbol(b).unwrap_or(if b == 0 { '0' } else { '_' });
+        let plain = |b| if self.role(b) == Role::Zero { '0' } else { '_' };
+        let symbol = |&b: &u8| self.symbol(b).unwrap_or_else(|| plain(b));
         program.iter().map(symbol).collect()
     }
 
@@ -402,6 +412,22 @@ mod tests {
         assert!(
             l.parse("[a]").is_err() && l.parse("256").is_err() && l.parse(&"+".repeat(65)).is_err()
         );
+        // What counts as a zero depends on the language.
+        let dense = Language::named("bff_noheads_4bit").unwrap();
+        assert_eq!(dense.text(&[16, 30, 26, 1]), "0{._");
+        assert_eq!(
+            Language::from_text("+ 1\nzero 7\nzero 9")
+                .unwrap()
+                .text(&[0, 7, 9]),
+            "_00"
+        );
+        assert_eq!(
+            Language::from_text("+ 1\nzero 7")
+                .unwrap()
+                .parse("+0 0")
+                .unwrap(),
+            [1, 7, 0]
+        );
         // Forth's symbols leave out how far to jump, so they can't stand for a program.
         assert!(Language::named("forth").unwrap().parse("dd").is_err());
     }
@@ -421,6 +447,12 @@ mod tests {
             .replicator(5)
             .unwrap();
         assert!(program.iter().eq(program.iter().rev()) && program[0] == 1);
+
+        let long = format!("> 1\nmirrored {}", ">".repeat(33));
+        assert_eq!(
+            Language::from_text(&long).err().unwrap(),
+            "line 2: only half of a mirrored program fits"
+        );
 
         // Every byte does something, so there is none to fill up with.
         assert!(Language::from_text("+ 0-255\nreplicator +")

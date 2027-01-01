@@ -175,12 +175,12 @@ fn run(a: Run) {
             }
             if !a.quiet {
                 let speed = (soup.ops - last_ops) as f64 / last.elapsed().as_secs_f64() / 1e6;
-                eprintln!(
+                note(format!(
                     "epoch {epoch:>7}  complexity {:>6.3}  zeros {:>5.1}%{}  {speed:>7.0} M instructions/s",
                     m.complexity,
                     m.zeros * 100.0,
                     m.unique_tokens.map_or(String::new(), |t| format!("  origins {t}")),
-                );
+                ));
                 (last, last_ops) = (Instant::now(), soup.ops);
             }
         }
@@ -194,12 +194,12 @@ fn run(a: Run) {
                 .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
         }
     }
-    eprintln!(
+    note(format!(
         "done: {} epochs, {} instructions, {:.1}s",
         soup.epoch,
         soup.ops,
         start.elapsed().as_secs_f64()
-    );
+    ));
 }
 
 /// The names the original's logs use, so results can be compared.
@@ -249,12 +249,12 @@ fn sweep(a: Sweep) {
             (Some(t), true) => format!("came alive by epoch {t}"),
             (Some(t), false) => format!("came alive by epoch {t}, not alive at the end"),
         };
-        eprintln!("seed {seed}: {fate}");
+        note(format!("seed {seed}: {fate}"));
     }
-    eprintln!(
+    note(format!(
         "came alive: {born}/{}, still alive at the end: {lasted}/{}",
         a.runs, a.runs
-    );
+    ));
 }
 
 fn self_rep(a: SelfRep) {
@@ -341,6 +341,11 @@ fn say(line: impl Display) {
     put(&mut io::stdout(), line);
 }
 
+/// How it's going, apart from the results.
+fn note(line: impl Display) {
+    put(&mut io::stderr(), line);
+}
+
 /// Write a line, and stop quietly if nobody reads any further, as in `| head`.
 fn put(out: &mut dyn Write, line: impl Display) {
     match writeln!(out, "{line}") {
@@ -351,6 +356,6 @@ fn put(out: &mut dyn Write, line: impl Display) {
 }
 
 fn fail(why: impl Display) -> ! {
-    eprintln!("{why}");
+    writeln!(io::stderr(), "{why}").ok();
     std::process::exit(1);
 }

@@ -3,7 +3,7 @@
 
 const PER_ROW = 64; // programs per row of the data texture
 const KIN_ROW = 2048;
-const GLYPH_SIZE = 12; // show characters once a byte is this many pixels wide
+const READABLE = 7.4; // show characters from this size up, in pixels
 const MAX_CELL = 36;
 
 const VERTEX = `#version 300 es
@@ -232,8 +232,9 @@ export class View {
     const { text, cell, data, theme, size } = this;
     text.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
     text.clearRect(0, 0, size.width, size.height);
-    if (cell < GLYPH_SIZE || this.byFamily) return;
-    text.font = `500 ${cell * 0.62}px "Martian Mono", monospace`;
+    const font = cell * theme.letter;
+    if (font < READABLE || this.byFamily) return;
+    text.font = `500 ${font}px "Martian Mono", monospace`;
     text.textAlign = 'center';
     text.textBaseline = 'middle';
     const x0 = Math.max(0, Math.floor(-this.x / cell));
