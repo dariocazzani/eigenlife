@@ -2,6 +2,7 @@ name: pages
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -10,7 +11,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -21,20 +22,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo build -p eigenlife-wasm --release --target wasm32-unknown-unknown
       - name: install wasm-bindgen (pinned, prebuilt)
         run: |
           curl -fsSL -o wg.tar.gz \
             https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
           tar xzf wg.tar.gz
           sudo cp wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen /usr/local/bin/
-      - run: wasm-bindgen target/wasm32-unknown-unknown/release/eigenlife_wasm.wasm --target web --no-typescript --out-dir site/pkg
+      - run: sh scripts/build-web.sh
+      - run: node scripts/check-web.mjs
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
   deploy:
     needs: build
+    if: github.event_name != 'pull_request'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
