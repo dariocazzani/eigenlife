@@ -55,7 +55,7 @@ impl Soup {
 }
 
 /// Brotli with the original's settings. The sizes of this pure-Rust encoder are
-/// within 0.5% of those of the C one that the original uses.
+/// within about 1% of those of the C one that the original uses.
 fn compressed_size(data: &[u8]) -> usize {
     let mut out = Vec::new();
     let mut encoder = brotli::CompressorWriter::new(&mut out, 1 << 16, 2, 24);

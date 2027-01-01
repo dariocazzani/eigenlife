@@ -50,7 +50,7 @@ the page.
 - **SUBLEQ** and **RSUBLEQ4** have one instruction each. They are the paper's
   counterexample: replicators can be written, but were never seen to appear. The
   shortest the authors wrote for SUBLEQ takes 60 bytes.
-  [Ours](crates/eigenlife/src/subleq.rs) takes 45.
+  [Ours](crates/eigenlife/src/subleq.rs) takes 43.
 
 You can also make your own BFF. [A small text file](crates/eigenlife/languages) says
 which bytes stand for which instruction, and `--lang` takes its path.
@@ -92,7 +92,7 @@ a planted soup as the original does. The same seed gives the same soup on any nu
 of threads, and in the browser.
 
 One thing differs: complexity uses a pure-Rust compressor, whose sizes are within
-0.5% of the original's.
+about 1% of the original's.
 
 ## Try it locally
 

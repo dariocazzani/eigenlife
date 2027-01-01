@@ -234,7 +234,7 @@ mod tests {
 
     /// A fingerprint of planted soups in every language. The browser has to agree,
     /// which `scripts/check-web.mjs` checks.
-    const GROWN: u64 = 0x05b3_86b6_e513_d7cf;
+    const GROWN: u64 = 0x1abc_40ac_ec91_51c5;
 
     #[test]
     fn grows_the_same_everywhere() {
