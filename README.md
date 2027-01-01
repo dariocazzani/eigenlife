@@ -6,8 +6,10 @@
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![paper](https://img.shields.io/badge/paper-arXiv%3A2406.19108-b31b1b)](https://arxiv.org/abs/2406.19108)
 
-> **Try it:** <https://dariocazzani.github.io/eigenlife/>. The soup runs in your
-> browser, with nothing to install. Press **Start**.
+> **Try it:** <https://dariocazzani.github.io/eigenlife/>. It runs in your browser,
+> with nothing to install. Press **Plant a replicator** and watch it spread.
+
+![A soup on a grid, with planted replicators spreading through it](docs/eigenlife.webp)
 
 Eigenlife is an engine for computational life, written in Rust. It starts by
 reproducing *Computational Life: How Well-formed, Self-replicating Programs Emerge
@@ -24,10 +26,13 @@ runs, and can rewrite both halves. There are no goals and no score.
 Mostly nothing happens. Sometimes a program appears that copies itself over its
 partner, and its copies take over the soup.
 
-- **Live**: every program can meet every other.
-- **Spatial**: programs sit on a grid and only meet their neighbours, so lineages
-  spread in waves and compete for space.
-- **Replay** (native app): step through a recorded run.
+On the page you can zoom in until the dots turn into code, click a program to read
+it, color the soup by lineage, and share a link that grows the same universe again.
+It has two worlds:
+
+- **Mixed**: every program can meet every other.
+- **Grid**: programs only meet their neighbours, so lineages spread in waves and
+  compete for space.
 
 ## How it works
 
@@ -82,24 +87,23 @@ Two things differ:
 ```sh
 cargo build --release
 
-target/release/eigenlife-dash                                            # native app
+sh scripts/build-web.sh && python3 -m http.server -d site 8080           # the page
+target/release/eigenlife-dash                                            # native app, with Replay
 target/release/eigenlife run --seed 42 --out data/run.jsonl              # one soup
 target/release/eigenlife spatial --seed 0 --interval 512                 # one grid
 target/release/eigenlife run --backend subleq --num 4096 --epochs 512    # rSUBLEQ4
 target/release/eigenlife self-rep --seed 0 --num 131072 --epoch 2432     # who replicates?
 ```
 
-To record a run for Replay, save its metrics and snapshots to the paths the app
-opens by default:
+Building the page needs `wasm-bindgen` 0.2.130. To record a run for Replay, save its
+metrics and snapshots to the paths the native app opens by default:
 
 ```sh
 target/release/eigenlife run --num 16384 --epochs 4096 --trace \
   --out data/demo.jsonl --snapshots data/snaps-demo --snapshot-interval 64
 ```
 
-`sh scripts/build-web.sh` builds the browser demo into `site/`. It needs
-`wasm-bindgen` 0.2.130. You only need `env.sh` if you keep the Rust toolchain inside
-this folder.
+You only need `env.sh` if you keep the Rust toolchain inside this folder.
 
 ## Metrics
 
@@ -118,8 +122,8 @@ this folder.
 crates/eigenlife         the engine: languages, soups, metrics
 crates/eigenlife-cli     the `eigenlife` command
 crates/eigenlife-dash    native app
-crates/eigenlife-web     browser demo
-crates/eigenlife-render  drawing shared by the two apps
+crates/eigenlife-wasm    the engine, for the page
+site                     the page: plain HTML, CSS and JavaScript, no build step
 ```
 
 ## Citation

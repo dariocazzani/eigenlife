@@ -1,8 +1,0 @@
-[package]
-name = "eigenlife-render"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-eigenlife = { path = "../eigenlife" }
-egui = "0.31"

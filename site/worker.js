@@ -1,0 +1,137 @@
+// Grows the universe off the main thread, so the page stays smooth however slow
+// an epoch gets.
+import init, { Universe } from './pkg/eigenlife_wasm.js';
+
+const SLICE = 12; // ms of work before looking at messages again
+const ready = init();
+const turn = new MessageChannel();
+
+let universe = null;
+let settings = null;
+let epoch = 0;
+let running = false;
+let pace = 0; // epochs per second, 0 for as fast as possible
+let due = 0;
+let spot = null; // the program being watched, or null for the most common one
+let lineages = null;
+let shown = true; // the page has drawn the last frame
+let wait = 0;
+let nextFrame = 0;
+let nextCount = 0;
+let speed = { since: 0, epochs: 0, value: 0 };
+let scheduled = false;
+
+turn.port1.onmessage = () => {
+  scheduled = false;
+  work();
+};
+
+function schedule() {
+  if (scheduled || !running) return;
+  scheduled = true;
+  const pause = pace ? due - performance.now() : 0;
+  if (pause > 4) setTimeout(() => turn.port2.postMessage(0), pause);
+  else turn.port2.postMessage(0);
+}
+
+function measure() {
+  postMessage({ type: 'point', id: settings.id, epoch, complexity: universe.complexity() });
+}
+
+function step() {
+  if (settings.plants.includes(epoch)) universe.plant();
+  universe.step();
+  epoch += 1;
+  speed.epochs += 1;
+  if (epoch % (epoch <= 512 ? 8 : 32) === 0) measure();
+}
+
+function work() {
+  if (!universe || !running) return;
+  const start = performance.now();
+  do {
+    if (pace) {
+      if (performance.now() < due) break;
+      // After a slow epoch, carry on from now and don't rush to catch up.
+      due = Math.max(due + 1000 / pace, performance.now() - 1000 / pace);
+    }
+    step();
+  } while (performance.now() - start < SLICE);
+  frame();
+  schedule();
+}
+
+function frame(force = false) {
+  const now = performance.now();
+  if (!force && (!shown || now < nextFrame)) return;
+  if (force || now >= nextCount) {
+    const packed = universe.lineages();
+    const end = packed.length - 4;
+    const common = new DataView(packed.buffer, packed.byteOffset + end).getUint32(0, true);
+    const index = spot ?? common;
+    lineages = {
+      kin: packed.slice(0, end),
+      focus: { index, chosen: spot !== null, copies: universe.copies(index), replicates: universe.replicates(index) },
+    };
+    if (now - speed.since > 400) {
+      speed = { since: now, epochs: 0, value: (speed.epochs * 1000) / (now - speed.since) };
+    }
+    nextCount = now + Math.max(200, 6 * (performance.now() - now));
+  }
+  const soup = universe.soup();
+  const kin = lineages.kin.slice();
+  postMessage(
+    { type: 'frame', id: settings.id, epoch, soup, kin, focus: lineages.focus, speed: running ? speed.value : 0 },
+    [soup.buffer, kin.buffer],
+  );
+  shown = false;
+  wait = Math.max(33, 3 * (performance.now() - now));
+  nextFrame = now + wait;
+}
+
+const handle = {
+  start(next) {
+    settings = next;
+    universe?.free();
+    const { grid, width, height, programs, seed, mutation } = settings;
+    universe = grid ? Universe.grid(width, height, seed, mutation) : Universe.mixed(programs, seed, mutation);
+    epoch = 0;
+    spot = null;
+    speed = { since: performance.now(), epochs: 0, value: 0 };
+    measure();
+    frame(true);
+  },
+  run({ on }) {
+    running = on;
+    due = performance.now();
+    speed = { since: performance.now(), epochs: 0, value: 0 };
+    frame(true);
+  },
+  pace({ value }) {
+    pace = value;
+    due = performance.now();
+  },
+  step() {
+    step();
+    frame(true);
+  },
+  plant() {
+    if (settings.plants.includes(epoch)) return;
+    settings.plants.push(epoch);
+    postMessage({ type: 'planted', id: settings.id, epoch });
+    if (!running) handle.step();
+  },
+  watch({ index }) {
+    spot = index;
+    frame(true);
+  },
+  drawn() {
+    shown = true;
+  },
+};
+
+onmessage = async ({ data }) => {
+  await ready;
+  handle[data.type](data);
+  schedule();
+};

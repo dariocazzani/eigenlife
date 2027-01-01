@@ -12,7 +12,7 @@ Every step below ends with something you can use, and nothing that works today s
 | `eigenlife-cli` | the `eigenlife` command |
 | `web` | one page, used both in the browser and on your own machine |
 
-Today there are five crates, two interpreters, two copies of the soup loop and two hand-copied apps.
+Today there are also two interpreters, two copies of the soup loop and a native app, all on their way out.
 
 The engine has four places to plug something in:
 
@@ -36,7 +36,7 @@ It has to keep three promises, and a test will hold it to each:
 - [x] Fix the takeover detector, which also fired on lifeless soups, and correct the README.
 - [ ] Rerun the 24 soups and add how many came alive.
 - [x] Rename the crates and the command.
-- [ ] Rename the GitHub repo, which moves the demo to its new address.
+- [x] Rename the GitHub repo, which moves the demo to its new address.
 - [x] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
 - [x] Check the engine against the original code's soups on every push. That used to be done by hand.
 
@@ -88,10 +88,15 @@ It has to keep three promises, and a test will hold it to each:
 
 **You can use:** a public page where anyone can grow life and share it with a link.
 
-- [ ] Replace both apps with one web page. The engine runs in the background, so the page stays smooth. On your own machine the same page drives the full-speed engine.
-- [ ] Pick a language, a world and its physics. Click any program to read its code and step through a meeting.
-- [ ] Give every run a link that recreates the same universe.
-- [ ] Delete the old apps once the page does everything they do.
+Started early, because the old apps were hard to use.
+
+- [x] Replace the browser demo with a proper web page. The engine runs in the background, so the page stays smooth.
+- [x] Pick a world, its size, its mutation rate and a seed. Zoom in to the code, and click any program to read it.
+- [x] Plant a replicator, for when waiting thousands of epochs is no fun.
+- [x] Give every run a link that recreates the same universe.
+- [ ] Pick a language (after step 2), and step through a single meeting.
+- [ ] Drive the full-speed engine from the same page on your own machine, and replay recorded runs.
+- [ ] Delete the native app once the page does everything it does.
 
 **Done when** someone who has never heard of the paper opens a link and sees life start within a minute.
 

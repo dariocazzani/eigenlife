@@ -1,7 +1,6 @@
-//! Shared egui rendering helpers for the soup dashboards (native + web).
-//! Extracted so the two front-ends cannot diverge (a hand-copy once dropped
-//! the bounds check and trapped on wasm).
+//! Drawing helpers.
 
+use eframe::egui;
 use eigenlife::lang::{op as bff_op, Op};
 
 pub const LIFE: egui::Color32 = egui::Color32::from_rgb(96, 205, 120);
