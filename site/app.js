@@ -139,8 +139,9 @@ function begin(next) {
   send('start', settings);
 }
 
-/** The engine is up and has told which languages it knows. */
+/** The engine is up and has told which languages it knows. Until then, no button works. */
 function learn(list) {
+  document.querySelector('main').inert = false;
   spoken = new Map(list.map((l) => [l.name, l]));
   const menu = Object.entries(LANGUAGES).map(([group, { title }]) => {
     const part = Object.assign(document.createElement('optgroup'), { label: title });
@@ -221,9 +222,8 @@ const percent = (v) => (v && v < 0.001 ? 'under 0.1%' : `${(v * 100).toFixed(v &
 function specimen(program) {
   tile($('tile'), program, theme);
   const code = [...program].map((byte) => theme.symbol[byte]).join('');
-  // SUBLEQ has no symbols, only numbers.
-  const numbers = theme.symbol.some(Boolean) ? 'No code at all, only data.' : new Int8Array(program).join(' ');
-  $('code').textContent = code || numbers;
+  $('code').textContent = theme.numbers ? new Int8Array(program).join(' ') : code || 'No code at all, only data.';
+  $('code').classList.toggle('numbers', theme.numbers);
 }
 
 /** Draw one program, character by character. */
@@ -231,14 +231,14 @@ function tile(canvas, program, look) {
   const px = Math.round(((canvas.clientWidth || 136) / 8) * devicePixelRatio);
   canvas.width = canvas.height = px * 8;
   const g = canvas.getContext('2d');
-  g.font = `500 ${px * 0.62}px "Martian Mono", monospace`;
+  g.font = `500 ${px * look.letter}px "Martian Mono", monospace`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   program.forEach((byte, i) => {
     const [x, y] = [(i % 8) * px, (i >> 3) * px];
     g.fillStyle = look.css[byte];
     g.fillRect(x, y, px, px);
-    if (!look.glyph[byte]) return;
+    if (!look.glyph[byte] || look.numbers) return; // numbers don't fit
     g.fillStyle = look.ink[byte];
     g.fillText(look.glyph[byte], x + px / 2, y + px * 0.53);
   });
@@ -258,8 +258,8 @@ const mode = matchMedia('(prefers-color-scheme: dark)');
 const dark = () => (root.dataset.theme ? root.dataset.theme === 'dark' : mode.matches);
 
 /** White or near-black, whichever reads better on this color. */
-function readable(hex) {
-  const [r, g, b] = [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 2.2);
+function readable(color) {
+  const [r, g, b] = color.map((c) => (c / 255) ** 2.2);
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.2 ? '#170f22' : '#ffffff';
 }
 
@@ -279,9 +279,11 @@ function paint(language) {
     const letter = v > 32 && v < 127 ? String.fromCharCode(v) : '';
     return role[v] === 'data' && !taken.has(letter) ? letter : '';
   };
-  const blend = (from, to, v) => `rgb(${from.map((c, i) => Math.round(c + ((to[i] - c) * v) / 255)).join()})`;
+  const numbers = !symbol.some(Boolean); // SUBLEQ has no symbols
+  const blend = (from, to, v) => from.map((c, i) => Math.round(c + ((to[i] - c) * v) / 255));
   const ramps = { data: (v) => blend(a, b, v), address: (v) => blend(a, rgb(token('loop')), v) };
-  const colors = bytes.map((v) => ramps[role[v]]?.(v) ?? token(role[v]));
+  const shades = bytes.map((v) => ramps[role[v]]?.(v) ?? rgb(token(role[v])));
+  const colors = shades.map((shade) => `rgb(${shade.join()})`);
   const swatch = new OffscreenCanvas(256, 2).getContext('2d', { willReadFrequently: true });
   bytes.forEach((v) => {
     swatch.fillStyle = colors[v];
@@ -294,8 +296,10 @@ function paint(language) {
     css: colors,
     kinds: new Set(role),
     symbol,
-    glyph: bytes.map((v) => symbol[v] || plain(v)),
-    ink: bytes.map((v) => (symbol[v] ? readable(colors[v]) : token('on-data'))),
+    numbers,
+    letter: numbers ? 0.3 : 0.62, // how much of a byte's dot a character takes
+    glyph: bytes.map((v) => (numbers ? `${(v << 24) >> 24}` : symbol[v] || plain(v))),
+    ink: bytes.map((v) => (role[v] === 'data' ? token('on-data') : readable(shades[v]))),
     symbols: (kind) => [...new Set(bytes.filter((v) => role[v] === kind).map((v) => symbol[v]))].join(' '),
     stain: new Uint8Array(swatch.getImageData(0, 0, 256, 2).data.buffer),
     ground: rgb(token('ground')).map((c) => c / 255),

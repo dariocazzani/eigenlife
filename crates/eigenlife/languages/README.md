@@ -18,7 +18,7 @@ A line is a word followed by its values:
 | `(` `)` | the same, but jump a fixed 8 bytes and don't look for a match |
 | `zero` | the bytes that count as zero (only 0, unless you say otherwise) |
 | `heads tape` | the first two bytes of a pair say where its heads start |
-| `replicator` | a program that copies itself, to plant in a soup |
+| `replicator` | a program that copies itself |
 | `mirrored` | the same, if copies come out backwards: its end mirrors its start |
 
 After an instruction come the bytes that stand for it, in any mix of numbers (`91`),
