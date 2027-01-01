@@ -3,9 +3,7 @@
 /.cargo
 /reference
 /data
-/.gitdata
 
-# scratch
-.tmp-chrome/
-site-test/
-.tmp-imp/
+# built by scripts/build-web.sh; only index.html is ours
+/site/*
+!/site/index.html
