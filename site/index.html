@@ -31,8 +31,8 @@
     <div class="float top">
       <div class="pick" role="radiogroup" aria-label="Color by">
         <label><input type="radio" name="paint" value="bytes" checked><span>Code</span></label>
-        <label><input type="radio" name="paint" value="lineages"><span>Lineages</span></label>
-        <button type="button" class="why" data-why="paint" aria-label="What do Code and Lineages show?">?</button>
+        <label><input type="radio" name="paint" value="families"><span>Families</span></label>
+        <button type="button" class="why" data-why="paint" aria-label="What do Code and Families show?">?</button>
       </div>
     </div>
     <div class="float scale" aria-hidden="true"><i></i><span></span></div>
@@ -69,22 +69,23 @@
         <label><input type="radio" name="world" value="mixed"><span><svg data-world="mixed" aria-hidden="true"></svg>Mixed</span></label>
       </div>
       <p id="world-note" class="hint"></p>
+      <div class="field"><span><label for="language">Language</label><button type="button" class="why" data-why="tongue" aria-label="What is this language?">?</button></span><select id="language"></select></div>
+      <p id="language-note" class="hint"></p>
       <div class="field"><span><label for="size">Programs</label><button type="button" class="why" data-why="programs" aria-label="What are programs?">?</button></span><select id="size"></select></div>
       <div class="field"><span><label for="mutation">Mutation</label><button type="button" class="why" data-why="mutation" aria-label="What is mutation?">?</button></span><span class="slide"><input id="mutation" type="range" min="0" max="7" step="1"><output for="mutation" id="mutation-value"></output></span></div>
       <div class="field"><span><label for="seed">Seed</label><button type="button" class="why" data-why="seed" aria-label="What is a seed?">?</button></span><span class="seed"><input id="seed" type="number" min="0" max="4294967295" step="1" inputmode="numeric"><button id="roll">New</button></span></div>
     </section>
 
     <section>
-      <button id="plant">Plant a replicator</button>
-      <p class="hint">No need to wait for life to appear: this scatters 16 copies of a program that copies itself.</p>
+      <div class="act"><button id="plant">Plant a replicator</button><button type="button" class="why" data-why="plant" aria-label="What does planting do?">?</button></div>
     </section>
 
     <section>
-      <div class="title"><h2><span id="focus-name">Most common program</span><button type="button" class="why" data-why="common" aria-label="What is this program?">?</button></h2><button id="unpick" class="plain" hidden>Clear</button></div>
+      <div class="title"><h2><span id="focus-name">Most typical program</span><button type="button" class="why" data-why="typical" aria-label="What is this program?">?</button></h2><button id="unpick" class="plain" hidden>Clear</button></div>
       <div class="facts">
         <canvas id="tile" width="0" height="0" role="img" aria-label="The program's 64 bytes"></canvas>
         <dl>
-          <div><dt>Run the same code<button type="button" class="why" data-why="same" aria-label="What counts as the same code?">?</button></dt><dd id="copies"></dd></div>
+          <div><dt>Relatives<button type="button" class="why" data-why="relatives" aria-label="What is a relative?">?</button></dt><dd id="relatives"></dd></div>
           <div><dt>Share of the soup</dt><dd id="portion"></dd></div>
           <div><dt>Copies itself<button type="button" class="why" data-why="itself" aria-label="How do we know it copies itself?">?</button></dt><dd id="replicates"></dd></div>
         </dl>
@@ -93,16 +94,17 @@
     </section>
 
     <section>
-      <h2>What the colors mean<button type="button" class="why" data-why="bff" aria-label="What language is this?">?</button></h2>
+      <h2>What the colors mean<button type="button" class="why" data-why="tongue" aria-label="What language is this?">?</button></h2>
       <ul id="key">
-        <li><i class="copy"></i><b>. ,</b><span>Copy between heads</span></li>
-        <li><i class="loop"></i><b>[ ]</b><span>Repeat until a zero</span></li>
-        <li><i class="move"></i><b>&lt; &gt; { }</b><span>Move a head</span></li>
-        <li><i class="math"></i><b>+ -</b><span>Add or take one</span></li>
-        <li><i class="zero"></i><b>0</b><span>Zero, ends a loop</span></li>
-        <li><i class="data"></i><b></b><span>Data, does nothing</span></li>
+        <li><i class="copy"></i><b></b><span></span></li>
+        <li><i class="loop"></i><b></b><span></span></li>
+        <li><i class="move"></i><b></b><span></span></li>
+        <li><i class="math"></i><b></b><span></span></li>
+        <li><i class="zero"></i><b></b><span></span></li>
+        <li><i class="data"></i><b></b><span></span></li>
+        <li><i class="address"></i><b></b><span></span></li>
       </ul>
-      <p id="key-lineages" class="hint" hidden>Each color is a lineage: programs that run the same code. Pale tiles have no relatives. A single color spreading means one program is taking over.</p>
+      <p id="key-families" class="hint" hidden>Colored programs are family: they have a piece of code in common. As copies change, new branches get colors of their own. The rest have no family yet.</p>
     </section>
   </aside>
 </main>
@@ -117,7 +119,7 @@
     <li><div class="joined"><canvas data-tile="copier"></canvas><canvas data-tile="other"></canvas></div><p>They run as one, and can rewrite both halves.</p></li>
     <li><div><canvas data-tile="copier"></canvas><canvas data-tile="copier"></canvas></div><p>They part again. Here the first copied itself over the second.</p></li>
   </ol>
-  <p>A program that does this is a <b>replicator</b>. Its copies do the same to whoever they meet, so a single one can take over the soup. In some soups a replicator appears by itself, usually after thousands of epochs. An epoch is one round of meetings.</p>
+  <p>A program that does this is a <b>replicator</b>. Its copies do the same to whoever they meet, so a single one can take over the soup. In some soups one appears by itself. In the paper's language that takes thousands of epochs, or rounds of meetings. In dense BFF, where most bytes are instructions, it often takes a few hundred.</p>
 
   <h3>Who meets whom</h3>
   <div class="pair">

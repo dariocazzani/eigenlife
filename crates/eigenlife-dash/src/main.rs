@@ -14,14 +14,11 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_plot::{Line, Plot};
 
-use eigenlife::lang::STEP_BUDGET;
-use eigenlife::metrics::ALIVE;
+use eigenlife::{Config, Language, Soup, World, ALIVE, MUTATION};
 use render::{
     byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
     MUTED, PRELIFE,
 };
-use eigenlife::soup::{self, Config, Soup};
-use eigenlife::spatial::{SpatialConfig, SpatialSoup};
 
 // ---------------------------------------------------------------- worker
 
@@ -43,26 +40,17 @@ struct RunHandle {
     state: Arc<Mutex<WorkerState>>,
 }
 
-fn spawn_run(
-    num: usize,
-    seed: u64,
-    mut_rate: f64,
-    trace: bool,
-    spatial: bool,
-    grid_w: usize,
-    grid_h: usize,
-    interval: u64,
-    render_every: u64,
-) -> RunHandle {
-    // Programs meet in pairs, so a mixed soup needs an even number of them.
-    let num = if spatial { grid_w * grid_h } else { num - num % 2 };
+fn spawn_run(config: Config, interval: u64, render_every: u64) -> RunHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let pause = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(WorkerState {
         epoch: 0,
-        num,
-        grid: spatial.then_some(grid_w),
-        soup: vec![0; num * 64],
+        num: config.world.programs(),
+        grid: match config.world {
+            World::Grid { width, .. } => Some(width),
+            World::Mixed { .. } => None,
+        },
+        soup: vec![0; config.world.programs() * 64],
         he: Vec::new(),
         uniq: Vec::new(),
         zero: Vec::new(),
@@ -71,93 +59,29 @@ fn spawn_run(
 
     let (w_stop, w_pause, w_state) = (stop.clone(), pause.clone(), state.clone());
     std::thread::spawn(move || {
-        let mp = soup::mutation_prob_from_f64(mut_rate);
-        let mut epoch = 0u64;
+        let mut sim = Soup::new(config);
         while !w_stop.load(Relaxed) {
             if w_pause.load(Relaxed) {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
             }
-            if spatial {
-                let cfg = SpatialConfig {
-                    width: grid_w,
-                    height: grid_h,
-                    seed,
-                    mutation_prob: mp,
-                    step_budget: STEP_BUDGET,
-                    trace,
-                    radius: 2,
-                };
-                let mut sim = SpatialSoup::new(cfg);
-                while !w_stop.load(Relaxed) {
-                    if w_pause.load(Relaxed) {
-                        std::thread::sleep(Duration::from_millis(50));
-                        continue;
-                    }
-                    sim.epoch(epoch);
-                    epoch += 1;
-                    if epoch % interval == 0 {
-                        let m = eigenlife::metrics::compute(
-                            &sim.soup,
-                            sim.tokens.as_deref(),
-                            epoch,
-                            sim.total_ops,
-                        );
-                        if let Ok(mut st) = w_state.lock() {
-                            st.he.push([epoch as f64, m.higher_entropy]);
-                            st.zero.push([epoch as f64, m.zero_frac]);
-                            st.h0.push([epoch as f64, m.h0]);
-                            if let Some(u) = m.unique_tokens {
-                                st.uniq.push([epoch as f64, u as f64]);
-                            }
-                        }
-                    }
-                    if epoch % render_every == 0 {
-                        if let Ok(mut st) = w_state.lock() {
-                            st.epoch = epoch;
-                            st.soup.copy_from_slice(&sim.soup);
-                        }
+            sim.step();
+            let epoch = sim.epoch;
+            if epoch.is_multiple_of(interval) {
+                let m = sim.measure();
+                if let Ok(mut st) = w_state.lock() {
+                    st.he.push([epoch as f64, m.complexity]);
+                    st.zero.push([epoch as f64, m.zeros]);
+                    st.h0.push([epoch as f64, m.entropy]);
+                    if let Some(u) = m.unique_tokens {
+                        st.uniq.push([epoch as f64, u as f64]);
                     }
                 }
-            } else {
-                let cfg = Config {
-                    num_programs: num,
-                    seed,
-                    mutation_prob: mp,
-                    step_budget: STEP_BUDGET,
-                    trace,
-                    backend: Default::default(),
-                };
-                let mut sim = Soup::new(cfg);
-                while !w_stop.load(Relaxed) {
-                    if w_pause.load(Relaxed) {
-                        std::thread::sleep(Duration::from_millis(50));
-                        continue;
-                    }
-                    sim.epoch(epoch);
-                    epoch += 1;
-                    if epoch % interval == 0 {
-                        let m = eigenlife::metrics::compute(
-                            &sim.soup,
-                            sim.tokens.as_deref(),
-                            epoch,
-                            sim.total_ops,
-                        );
-                        if let Ok(mut st) = w_state.lock() {
-                            st.he.push([epoch as f64, m.higher_entropy]);
-                            st.zero.push([epoch as f64, m.zero_frac]);
-                            st.h0.push([epoch as f64, m.h0]);
-                            if let Some(u) = m.unique_tokens {
-                                st.uniq.push([epoch as f64, u as f64]);
-                            }
-                        }
-                    }
-                    if epoch % render_every == 0 {
-                        if let Ok(mut st) = w_state.lock() {
-                            st.epoch = epoch;
-                            st.soup.copy_from_slice(&sim.soup);
-                        }
-                    }
+            }
+            if epoch.is_multiple_of(render_every) {
+                if let Ok(mut st) = w_state.lock() {
+                    st.epoch = epoch;
+                    st.soup.copy_from_slice(&sim.bytes);
                 }
             }
         }
@@ -321,7 +245,7 @@ impl App {
             rendered_family: false,
             num: 32_768,
             seed: 0,
-            mut_rate: eigenlife::soup::DEFAULT_MUTATION_PROB,
+            mut_rate: MUTATION,
             trace: true,
             handle: None,
             paused: false,
@@ -343,17 +267,24 @@ impl App {
     }
 
     fn start(&mut self) {
-        self.handle = Some(spawn_run(
-            self.num,
-            self.seed,
-            self.mut_rate,
-            self.trace,
-            self.spatial,
-            self.grid_w,
-            self.grid_h,
-            16,
-            8,
-        ));
+        let world = if self.spatial {
+            World::Grid {
+                width: self.grid_w - self.grid_w % 2,
+                height: self.grid_h,
+            }
+        } else {
+            World::Mixed {
+                programs: self.num - self.num % 2,
+            }
+        };
+        let config = Config {
+            world,
+            seed: self.seed,
+            mutation: self.mut_rate,
+            trace: self.trace,
+            ..Config::default()
+        };
+        self.handle = Some(spawn_run(config, 16, 8));
         self.paused = false;
         self.rendered_epoch = u64::MAX;
     }
@@ -512,7 +443,7 @@ impl App {
                 swatch(ui, egui::Color32::from_rgb(192, 192, 192), "data byte");
                 if spatial {
                     ui.label(
-                        egui::RichText::new("· grid wraps like Pac-Man")
+                        egui::RichText::new("· the edges are walls")
                             .small()
                             .color(MUTED),
                     );
@@ -671,7 +602,7 @@ impl eframe::App for App {
                                     .range(64..=512),
                             );
                             ui.label(
-                                egui::RichText::new("× 135 rows · toroidal wrap")
+                                egui::RichText::new("× 135 rows · the edges are walls")
                                     .small()
                                     .color(MUTED),
                             );
@@ -890,11 +821,12 @@ impl eframe::App for App {
                                 );
                             }
                         });
-                        if let Some(s) = render::bff_view(&tape) {
-                            ui.label(
-                                egui::RichText::new(s).monospace().size(13.0).color(LIFE),
-                            );
-                        }
+                        let language = Language::default();
+                        let code: String =
+                            tape.iter().filter_map(|&b| language.symbol(b)).collect();
+                        ui.label(
+                            egui::RichText::new(code).monospace().size(13.0).color(LIFE),
+                        );
                     }
                 });
         }

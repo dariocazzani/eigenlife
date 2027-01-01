@@ -1,38 +1,41 @@
-//! Radioactive-tracer tokens (the paper's case-study technique): every soup
-//! character carries a 64-bit token packing (epoch, position, char).
+//! Tracer tokens: every byte of the soup can carry a tag saying when and where it
+//! first appeared. Copies keep the tag, so lineages can be followed. The trail ends
+//! where a byte travels by way of Forth's stack or a subtraction in SUBLEQ.
 //!
-//! Layout: `epoch:24 | position:32 | char:8`.
-//! - Initialization and mutations create fresh tokens (init uses the sentinel
-//!   epoch `INIT_EPOCH`).
-//! - Copy ops `.`/`,` carry the token along with the byte.
-//! - `+`/`-` only update the char field, so token origin survives balanced
-//!   increment/decrement sequences.
+//! Layout: `epoch:24 | position:32 | byte:8`.
 
-/// Sentinel epoch marking initialization-time tokens.
-pub const INIT_EPOCH: u64 = 0xFF_FFFF;
+use crate::TAPE;
 
-/// Pack (epoch, position, char) into a token.
+/// The epoch of bytes that were there from the start.
+pub const START: u64 = 0xFF_FFFF;
+
 #[inline]
-pub const fn pack(epoch: u64, pos: u64, ch: u8) -> u64 {
-    (epoch << 40) | ((pos & 0xFFFF_FFFF) << 8) | ch as u64
+pub const fn token(epoch: u64, position: u64, byte: u8) -> u64 {
+    (epoch << 40) | ((position & 0xFFFF_FFFF) << 8) | byte as u64
 }
 
-/// Re-derive a token after `+`/`-` changed the byte in place (keeps origin).
-#[inline]
-pub fn retag(tok: u64, new_char: u8) -> u64 {
-    (tok & !0xFF) | new_char as u64
+/// Watches bytes move while a tape runs. `()` watches nothing and costs nothing.
+pub trait Tracer {
+    fn copy(&mut self, to: usize, from: usize);
+    /// The byte at `at` was worked out, not copied.
+    fn edit(&mut self, at: usize, value: u8);
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Tracer for () {
+    #[inline(always)]
+    fn copy(&mut self, _: usize, _: usize) {}
+    #[inline(always)]
+    fn edit(&mut self, _: usize, _: u8) {}
+}
 
-    #[test]
-    fn fields_round_trip() {
-        let t = pack(7, 1234, b'x');
-        assert_eq!(t >> 40, 7);
-        assert_eq!((t >> 8) & 0xFFFF_FFFF, 1234);
-        assert_eq!(t & 0xFF, b'x' as u64);
-        assert_eq!(retag(t, b'y') & !0xFF, t & !0xFF);
+/// An edited byte keeps its origin, so adding one and taking it away leaves no mark.
+impl Tracer for [u64; TAPE] {
+    #[inline(always)]
+    fn copy(&mut self, to: usize, from: usize) {
+        self[to] = self[from];
+    }
+    #[inline(always)]
+    fn edit(&mut self, at: usize, value: u8) {
+        self[at] = self[at] & !0xFF | value as u64;
     }
 }

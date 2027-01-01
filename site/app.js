@@ -5,8 +5,9 @@ const $ = (id) => document.getElementById(id);
 const number = (n) => n.toLocaleString('en');
 const root = document.documentElement;
 
-const CODE = { copy: '.,', loop: '[]', move: '<>{}', math: '+-' };
-const KIND = new Map(Object.entries(CODE).flatMap(([kind, chars]) => [...chars].map((c) => [c.charCodeAt(0), kind])));
+// What bytes are for, in the engine's order.
+const ROLES = ['data', 'zero', 'copy', 'loop', 'move', 'math', 'address'];
+const PAPER = 'bff_noheads';
 const MUTATION = [0, 0.0001, 1 / 4096, 0.0005, 0.001, 0.005, 0.01, 0.03];
 const SIZES = {
   grid: [['80x45', '3,600 (80 × 45)'], ['160x90', '14,400 (160 × 90)'], ['240x135', '32,400 (240 × 135)']],
@@ -22,26 +23,48 @@ const WHY = {
   seed: 'The number all the randomness starts from. The same seed and settings always grow exactly the same soup.',
   epoch: 'One round of meetings. In each meeting, two programs run joined together and can rewrite each other.',
   complexity: 'How much structure the soup has. Random bytes score close to 0. As one program fills the soup with copies, the score climbs, and from 1 up the soup counts as alive.',
-  paint: 'Code colors each byte by what it does. Lineages gives programs that run the same code the same color, so you can see families spread.',
-  common: 'The program whose code appears most often right now. Click any tile in the soup to read that one instead.',
-  same: 'Programs with the same instructions in the same places. Their data may differ, because data does nothing by itself.',
+  paint: 'Code colors each byte by what it does. Families colors programs that have a piece of code in common, so you can watch them spread and branch off.',
+  typical: 'The program that has the most in common with the rest of the soup right now. If any near the top copy themselves, it is the first of those. Click any tile to read that one instead.',
+  relatives: 'Programs that have at least 8 bytes in a row in common with this one. Copies can be shifted or mirrored, so the place and the direction don\'t matter.',
   itself: 'We run the program against random partners for a few generations, and check that it keeps coming back.',
-  bff: 'The programs are written in BFF, a tiny language with ten instructions. It has two heads that each point at a byte, and it can copy a byte from one head to the other.',
+  plant: 'Scatters 16 copies of a small hand-written program that copies itself, so you don\'t have to wait for one to appear. In most languages they soon take over.',
 };
-const CLONES = 0.01; // mention the largest lineage once it holds this much
+/** What to say about each group of languages. */
+const LANGUAGES = {
+  bff: {
+    title: 'BFF',
+    why: 'BFF is a tiny language. It has two heads that each point at a byte, and it can copy a byte from one head to the other.',
+    key: { copy: 'Copy between heads', loop: 'Repeat until a zero', move: 'Move a head', math: 'Add or take one', zero: 'Zero, ends a loop', data: 'Data, does nothing' },
+  },
+  forth: {
+    title: 'Forth',
+    why: 'Forth programs work on a stack, a pile of numbers. Words put numbers on top, change them, or use them as the places to copy from and to.',
+    key: { copy: 'Read, write or copy', loop: 'Jump', move: 'Work the stack', math: 'Change the top', data: 'Data, does nothing' },
+  },
+  subleq: {
+    title: 'SUBLEQ',
+    why: 'SUBLEQ has a single instruction, so nothing needs a name. Every byte is the address of a number to subtract, or of the place to jump to.',
+    key: { address: 'An address, colored by value' },
+  },
+};
+const groupOf = (name) => Object.keys(LANGUAGES).find((group) => name.includes(group));
+const NEWS = 0.01; // mention the largest family once it holds this much
 
 // ------------------------------------------------------------------ settings
 
 /** Everything that defines a universe. It lives in the address, so a link repeats it. */
 function read() {
   const q = new URLSearchParams(location.hash.slice(1));
+  // An empty address starts where life comes quickly.
+  const language = q.get('language') ?? (q.size ? PAPER : 'bff_noheads_4bit');
   const whole = (v, low, high, or) => (/^\d+$/.test(v ?? '') ? Math.min(high, Math.max(low, Number(v))) : or);
   const grid = q.get('world') !== 'mixed';
   const [w, h] = (q.get('size') ?? '').split('x');
   const rate = Number(q.get('mutation') ?? NaN);
   return {
+    language: !spoken || spoken.has(language) ? language : PAPER,
     grid,
-    width: grid ? whole(w, 8, 512, 160) : 160,
+    width: (grid ? whole(w, 8, 512, 160) : 160) & ~1,
     height: whole(h, 8, 512, 90),
     programs: grid ? 16384 : whole(w, 64, 131072, 16384) & ~1,
     seed: whole(q.get('seed'), 0, 2 ** 32 - 1, 7),
@@ -53,7 +76,7 @@ function read() {
 const sizeOf = (s) => (s.grid ? `${s.width}x${s.height}` : `${s.programs}`);
 
 function write(s) {
-  const q = new URLSearchParams({ world: s.grid ? 'grid' : 'mixed', size: sizeOf(s), seed: s.seed, mutation: +s.mutation.toPrecision(8) });
+  const q = new URLSearchParams({ language: s.language, world: s.grid ? 'grid' : 'mixed', size: sizeOf(s), seed: s.seed, mutation: +s.mutation.toPrecision(8) });
   if (s.plants.length) q.set('plant', s.plants.join(','));
   history.replaceState(null, '', `#${q.toString().replaceAll('%2C', ',')}`);
 }
@@ -62,6 +85,7 @@ function write(s) {
 
 const worker = new Worker('worker.js', { type: 'module' });
 const send = (type, more = {}) => worker.postMessage({ type, ...more });
+let spoken = null; // the languages, by name, once the engine is up
 let settings = read();
 let universe = 0; // which one messages from the worker belong to
 let running = false;
@@ -75,6 +99,7 @@ let view;
 try {
   view = new View($('frame').parentElement, {
     onPick(index) {
+      if (!latest) return; // the picture still shows the soup before this one
       view.choose(index);
       send('watch', { id: universe, index });
     },
@@ -93,8 +118,16 @@ function trouble(text) {
 worker.onerror = () => stuck('it could not start');
 const stuck = (why) => trouble(`The engine stopped: ${why}. Reloading the page should bring it back.`);
 
+/** Grow what the address describes. */
+function visit() {
+  const next = read();
+  given = next.plants;
+  begin({ ...next, plants: [...given] });
+}
+
 function begin(next) {
   settings = { ...next, id: ++universe };
+  dress();
   since = null;
   alive = false;
   latest = null;
@@ -104,6 +137,20 @@ function begin(next) {
   write(settings);
   controls();
   send('start', settings);
+}
+
+/** The engine is up and has told which languages it knows. */
+function learn(list) {
+  spoken = new Map(list.map((l) => [l.name, l]));
+  const menu = Object.entries(LANGUAGES).map(([group, { title }]) => {
+    const part = Object.assign(document.createElement('optgroup'), { label: title });
+    part.append(...list.filter((l) => groupOf(l.name) === group).map((l) => new Option(l.title, l.name)));
+    return part;
+  });
+  $('language').replaceChildren(...menu);
+  visit();
+  pace(30);
+  run(!matchMedia('(prefers-reduced-motion: reduce)').matches);
 }
 
 function run(on) {
@@ -120,6 +167,7 @@ function pace(value) {
 
 worker.onmessage = ({ data }) => {
   if (data.type === 'trouble') return stuck(data.text);
+  if (data.type === 'languages') return learn(data.list);
   if (data.id !== universe) return data.type === 'frame' ? send('drawn') : undefined;
   if (data.type === 'point') {
     if (data.complexity >= 1 && !alive) since = data.epoch;
@@ -141,11 +189,11 @@ worker.onmessage = ({ data }) => {
 
 function readout() {
   const { epoch, focus, kin, speed } = latest;
-  const share = focus.copies / kin.length;
+  const share = focus.relatives / kin.length;
   $('epoch').textContent = number(epoch);
   $('speed').textContent = running && speed >= 1 ? `epochs, ${number(Math.round(speed))}/s` : 'epochs';
 
-  const lead = !focus.chosen && share >= CLONES ? ` One lineage holds ${percent(share)} of the soup.` : '';
+  const lead = !focus.chosen && share >= NEWS ? ` One family holds ${percent(share)} of the soup.` : '';
   const [head, rest] = alive
     ? [`Alive since epoch ${number(since)}.`, lead]
     : since !== null
@@ -160,24 +208,26 @@ function readout() {
   // Screen readers hear about changes of state, and not every new percentage.
   if ($('news').textContent !== head) $('news').textContent = head;
 
-  $('focus-name').textContent = focus.chosen ? `Program ${number(focus.index + 1)}` : 'Most common program';
+  $('focus-name').textContent = focus.chosen ? `Program ${number(focus.index + 1)}` : 'Most typical program';
   $('unpick').hidden = !focus.chosen;
-  $('copies').textContent = number(focus.copies);
+  $('relatives').textContent = number(focus.relatives);
   $('portion').textContent = percent(share);
   $('replicates').textContent = focus.replicates ? 'Yes' : 'No';
   specimen(focus.program);
 }
 
-const percent = (v) => (v && v < 0.001 ? 'under 0.1%' : `${(v * 100).toFixed(v < 0.1 ? 1 : 0)}%`);
+const percent = (v) => (v && v < 0.001 ? 'under 0.1%' : `${(v * 100).toFixed(v && v < 0.1 ? 1 : 0)}%`);
 
 function specimen(program) {
-  tile($('tile'), program);
-  const code = [...program].filter((byte) => KIND.has(byte)).map((byte) => String.fromCharCode(byte)).join('');
-  $('code').textContent = code || 'No code at all, only data.';
+  tile($('tile'), program, theme);
+  const code = [...program].map((byte) => theme.symbol[byte]).join('');
+  // SUBLEQ has no symbols, only numbers.
+  const numbers = theme.symbol.some(Boolean) ? 'No code at all, only data.' : new Int8Array(program).join(' ');
+  $('code').textContent = code || numbers;
 }
 
 /** Draw one program, character by character. */
-function tile(canvas, program) {
+function tile(canvas, program, look) {
   const px = Math.round(((canvas.clientWidth || 136) / 8) * devicePixelRatio);
   canvas.width = canvas.height = px * 8;
   const g = canvas.getContext('2d');
@@ -186,11 +236,11 @@ function tile(canvas, program) {
   g.textBaseline = 'middle';
   program.forEach((byte, i) => {
     const [x, y] = [(i % 8) * px, (i >> 3) * px];
-    g.fillStyle = theme.css[byte];
+    g.fillStyle = look.css[byte];
     g.fillRect(x, y, px, px);
-    if (byte <= 32 || byte > 126) return;
-    g.fillStyle = theme.ink[byte];
-    g.fillText(String.fromCharCode(byte), x + px / 2, y + px * 0.53);
+    if (!look.glyph[byte]) return;
+    g.fillStyle = look.ink[byte];
+    g.fillText(look.glyph[byte], x + px / 2, y + px * 0.53);
   });
 }
 
@@ -213,33 +263,58 @@ function readable(hex) {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.2 ? '#170f22' : '#ffffff';
 }
 
-function dress() {
+/** How a language looks in the current light: colors and characters for every byte. */
+function paint(language) {
   const css = getComputedStyle(root);
   const token = (name) => css.getPropertyValue(`--${name}`).trim();
   const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
   const [a, b] = [rgb(token('data-a')), rgb(token('data-b'))];
+  const { alphabet } = spoken.get(language);
+  const bytes = Array.from({ length: 256 }, (_, v) => v);
+  const role = bytes.map((v) => ROLES[alphabet[2 * v]]);
+  const symbol = bytes.map((v) => (alphabet[2 * v + 1] ? String.fromCharCode(alphabet[2 * v + 1]) : ''));
+  const taken = new Set(symbol);
+  // Data shows as plain text, unless that would look like code.
+  const plain = (v) => {
+    const letter = v > 32 && v < 127 ? String.fromCharCode(v) : '';
+    return role[v] === 'data' && !taken.has(letter) ? letter : '';
+  };
+  const blend = (from, to, v) => `rgb(${from.map((c, i) => Math.round(c + ((to[i] - c) * v) / 255)).join()})`;
+  const ramps = { data: (v) => blend(a, b, v), address: (v) => blend(a, rgb(token('loop')), v) };
+  const colors = bytes.map((v) => ramps[role[v]]?.(v) ?? token(role[v]));
   const swatch = new OffscreenCanvas(256, 2).getContext('2d', { willReadFrequently: true });
-  const colors = Array.from({ length: 256 }, (_, v) => {
-    if (v === 0) return token('zero');
-    const kind = KIND.get(v);
-    return kind ? token(kind) : `rgb(${a.map((c, i) => Math.round(c + ((b[i] - c) * v) / 255)).join()})`;
-  });
-  colors.forEach((c, v) => {
-    swatch.fillStyle = c;
+  bytes.forEach((v) => {
+    swatch.fillStyle = colors[v];
     swatch.fillRect(v, 0, 1, 1);
     // Golden-angle steps keep neighbouring numbers far apart in hue.
     swatch.fillStyle = v ? `oklch(${dark() ? 0.68 : 0.58} 0.17 ${(v * 137.508) % 360})` : token('data-b');
     swatch.fillRect(v, 1, 1, 1);
   });
-  theme = {
+  return {
     css: colors,
+    kinds: new Set(role),
+    symbol,
+    glyph: bytes.map((v) => symbol[v] || plain(v)),
+    ink: bytes.map((v) => (symbol[v] ? readable(colors[v]) : token('on-data'))),
+    symbols: (kind) => [...new Set(bytes.filter((v) => role[v] === kind).map((v) => symbol[v]))].join(' '),
     stain: new Uint8Array(swatch.getImageData(0, 0, 256, 2).data.buffer),
     ground: rgb(token('ground')).map((c) => c / 255),
     mark: rgb(token('ink')).map((c) => c / 255),
-    ink: colors.map((c, v) => (KIND.has(v) ? readable(c) : token('on-data'))),
   };
+}
+
+function dress() {
   $('theme').textContent = dark() ? 'Light' : 'Dark';
   $('theme').setAttribute('aria-label', `Switch to the ${dark() ? 'light' : 'dark'} theme`);
+  if (!spoken) return;
+  theme = paint(settings.language);
+  const { key } = LANGUAGES[groupOf(settings.language)];
+  $('key').querySelectorAll('li').forEach((row) => {
+    const kind = row.firstElementChild.className;
+    row.hidden = !(kind in key && theme.kinds.has(kind));
+    row.children[1].textContent = kind === 'zero' ? '0' : theme.symbols(kind);
+    row.children[2].textContent = key[kind];
+  });
   view.dress(theme);
   if (latest) readout();
 }
@@ -259,6 +334,8 @@ $('theme').onclick = () => {
 // ------------------------------------------------------------------ controls
 
 function controls() {
+  $('language').value = settings.language;
+  $('language-note').textContent = spoken?.get(settings.language).about ?? '';
   const world = settings.grid ? 'grid' : 'mixed';
   document.querySelector(`[name=world][value=${world}]`).checked = true;
   $('world-note').textContent = NOTES[world];
@@ -283,12 +360,13 @@ document.querySelectorAll('[name=world]').forEach((el) => (el.onchange = () => c
 document.querySelectorAll('[name=pace]').forEach((el) => (el.onchange = () => pace(Number(el.value))));
 document.querySelectorAll('[name=paint]').forEach((el) => {
   el.onchange = () => {
-    view.byLineage = el.value === 'lineages';
-    $('key').hidden = view.byLineage;
-    $('key-lineages').hidden = !view.byLineage;
+    view.byFamily = el.value === 'families';
+    $('key').hidden = view.byFamily;
+    $('key-families').hidden = !view.byFamily;
     view.draw();
   };
 });
+$('language').onchange = (e) => change({ language: e.target.value });
 $('size').onchange = (e) => {
   const [w, h] = e.target.value.split('x').map(Number);
   change(settings.grid ? { width: w, height: h } : { programs: w });
@@ -334,11 +412,7 @@ addEventListener('keydown', (e) => {
   e.preventDefault();
   run(!running);
 });
-addEventListener('hashchange', () => {
-  const next = read();
-  given = next.plants;
-  begin({ ...next, plants: [...given] });
-});
+addEventListener('hashchange', visit);
 // A hidden tab has no one to grow for.
 document.addEventListener('visibilitychange', () => send('run', { on: running && !document.hidden }));
 
@@ -372,7 +446,7 @@ function explain(button) {
   if (asked === button) return;
   hush();
   asked = button;
-  note.textContent = WHY[button.dataset.why];
+  note.textContent = WHY[button.dataset.why] ?? LANGUAGES[groupOf(settings.language)].why;
   button.setAttribute('aria-describedby', 'why');
   note.showPopover();
   const at = button.getBoundingClientRect();
@@ -401,21 +475,23 @@ addEventListener('keydown', (e) => e.key === 'Escape' && hush());
 addEventListener('pointerdown', (e) => !e.target.closest?.('.why') && hush());
 addEventListener('scroll', hush, true);
 
-/** The guide's example: a program that copies itself, and one that is only noise. */
+/** The guide's example, in the paper's language: a program that copies itself, and
+    one that is only noise. */
 let roll = 9;
 const random = () => (roll = (Math.imul(roll, 48271) >>> 0) % 2147483647) % 256;
 const noise = () => Uint8Array.from({ length: 64 }, () => random() || 1);
-const quiet = noise().map((byte) => (KIND.has(byte) ? 75 : byte));
+const quiet = noise().map((byte) => ('[]{}<>+-.,'.includes(String.fromCharCode(byte)) ? 75 : byte));
 const copier = Uint8Array.from({ length: 64 }, (_, i) => '[{.>]'.charCodeAt(i) || ']>.{['.charCodeAt(i - 59) || quiet[Math.min(i, 63 - i)]);
 const TILES = { copier, other: noise() };
 $('about').onclick = () => {
   $('story').showModal();
-  document.querySelectorAll('[data-tile]').forEach((c) => tile(c, TILES[c.dataset.tile]));
+  const look = spoken && paint(PAPER);
+  if (look) document.querySelectorAll('[data-tile]').forEach((c) => tile(c, TILES[c.dataset.tile], look));
 };
 
 // --------------------------------------------------------------------- start
 
+// The rest starts once the engine is up: see `learn`.
 dress();
+controls();
 document.fonts.ready.then(() => view.draw());
-begin({ ...settings, plants: [...given] });
-run(!matchMedia('(prefers-reduced-motion: reduce)').matches);

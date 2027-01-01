@@ -1,126 +1,68 @@
-//! Soup complexity metrics, matching the paper:
-//! - Shannon entropy `h0` over soup bytes,
-//! - Brotli (quality 2, window 24) compressed size of the whole soup. The
-//!   pure-Rust encoder lands within about 0.1% of the original's C encoder,
-//! - "high-order entropy" = `h0 - brotli_bits_per_byte`,
-//! - unique tracer-token count,
-//! - most/least frequent bytes.
+//! What can be measured about a soup without changing it.
+
+use std::io::Write;
 
 use rayon::prelude::*;
 
-/// The paper counts a soup as alive once its high-order entropy reaches this.
-/// Unique tokens can't tell: they also halve in soups that never come alive.
+use crate::Soup;
+
+/// The paper counts a soup as alive once its complexity reaches this. Unique tokens
+/// can't tell: they also halve in soups that never come alive.
 pub const ALIVE: f64 = 1.0;
 
-/// One epoch's worth of soup metrics.
 #[derive(Clone, Debug, Default)]
 pub struct Metrics {
-    pub epoch: u64,
-    /// Shannon entropy (bits/byte) of the soup.
-    pub h0: f64,
-    pub brotli_size: usize,
-    pub brotli_bpb: f64,
-    /// high-order entropy = h0 - brotli_bpb (the paper's complexity metric).
-    pub higher_entropy: f64,
-    pub zero_frac: f64,
-    /// Distinct tracer tokens in the soup (None unless tracing enabled).
+    /// Entropy of single bytes, in bits.
+    pub entropy: f64,
+    /// Size of the whole soup after compression.
+    pub compressed: usize,
+    /// The paper's "high-order entropy": what compression finds beyond the
+    /// frequencies of single bytes, in bits per byte.
+    pub complexity: f64,
+    /// Share of the bytes that are 0.
+    pub zeros: f64,
+    /// Distinct tracer tokens, if the soup has them.
     pub unique_tokens: Option<usize>,
-    /// Top-16 most frequent bytes with their frequency.
-    pub frequent_bytes: Vec<(u8, f64)>,
-    pub ops: u64,
 }
 
 impl Metrics {
     pub fn alive(&self) -> bool {
-        self.higher_entropy >= ALIVE
+        self.complexity >= ALIVE
     }
 }
 
-/// Compressed size of `data` with brotli quality 2 / lgwin 24,
-/// the settings cubff passes to `BrotliEncoderCompress`.
-pub fn brotli_size(data: &[u8]) -> usize {
-    use std::io::Write;
-    let mut out: Vec<u8> = Vec::new();
-    {
-        let mut w = brotli::CompressorWriter::new(&mut out, 1 << 16, 2, 24);
-        w.write_all(data).expect("brotli write failed");
-        w.flush().expect("brotli flush failed");
-    }
-    out.len()
-}
-
-/// Count distinct tokens by parallel radix-ish sort. Tokens are u64; we use a
-/// chunked approach: sort chunks, then a global merge count via sorting a
-/// copy (simple and fast enough at metric intervals).
-fn count_unique_tokens(tokens: &[u64]) -> usize {
-    // 8 MiB of u64 — parallel sort via rayon's par_sort_unstable, then dedup.
-    let mut v: Vec<u64> = tokens.to_vec();
-    v.par_sort_unstable();
-    v.dedup();
-    v.len()
-}
-
-pub fn compute(soup: &[u8], tokens: Option<&[u64]>, epoch: u64, ops: u64) -> Metrics {
-    let n = soup.len();
-    let mut counts = [0u64; 256];
-    for &b in soup {
-        counts[b as usize] += 1;
-    }
-    let mut h0 = 0.0f64;
-    for &c in counts.iter() {
-        if c > 0 {
-            let frac = c as f64 / n as f64;
-            h0 -= frac * frac.log2();
+impl Soup {
+    pub fn measure(&self) -> Metrics {
+        let n = self.bytes.len() as f64;
+        let mut counts = [0u64; 256];
+        self.bytes.iter().for_each(|&b| counts[b as usize] += 1);
+        let shares = counts.iter().filter(|&&c| c > 0).map(|&c| c as f64 / n);
+        let entropy = -shares.map(|p| p * p.log2()).sum::<f64>();
+        let compressed = compressed_size(&self.bytes);
+        Metrics {
+            entropy,
+            compressed,
+            complexity: entropy - compressed as f64 * 8.0 / n,
+            zeros: counts[0] as f64 / n,
+            unique_tokens: self.tokens.as_ref().map(|tokens| {
+                let mut tokens = tokens.clone();
+                tokens.par_sort_unstable();
+                tokens.dedup();
+                tokens.len()
+            }),
         }
     }
-    let bs = brotli_size(soup);
-    let bpb = bs as f64 * 8.0 / n as f64;
-
-    let mut order: Vec<usize> = (0..256).collect();
-    order.sort_by(|&a, &b| (counts[b], b).cmp(&(counts[a], a)));
-    let frequent = order
-        .iter()
-        .take(16)
-        .map(|&i| (i as u8, counts[i] as f64 / n as f64))
-        .collect();
-
-    Metrics {
-        epoch,
-        h0,
-        brotli_size: bs,
-        brotli_bpb: bpb,
-        higher_entropy: h0 - bpb,
-        zero_frac: counts[0] as f64 / n as f64,
-        unique_tokens: tokens.map(count_unique_tokens),
-        frequent_bytes: frequent,
-        ops,
-    }
 }
 
-/// Serialize metrics as one JSONL line.
-pub fn metrics_to_json(m: &Metrics, soup_hash: u64) -> String {
-    let uniq = match m.unique_tokens {
-        Some(u) => u.to_string(),
-        None => "null".to_string(),
-    };
-    format!(
-        concat!(
-            "{{\"epoch\":{e},\"brotli_size\":{bs},\"brotli_bpb\":{bpb},",
-            "\"h0\":{h0},\"higher_entropy\":{he},\"zero_frac\":{zf},",
-            "\"unique_tokens\":{ut},\"ops\":{ops},\"soup_hash\":{sh}}}"
-        ),
-        e = m.epoch,
-        bs = m.brotli_size,
-        bpb = fmt(m.brotli_bpb),
-        h0 = fmt(m.h0),
-        he = fmt(m.higher_entropy),
-        zf = fmt(m.zero_frac),
-        ut = uniq,
-        ops = m.ops,
-        sh = soup_hash
-    )
-}
-
-fn fmt(x: f64) -> String {
-    format!("{x:.6}")
+/// Brotli with the original's settings. The sizes of this pure-Rust encoder are
+/// within 0.5% of those of the C one that the original uses.
+fn compressed_size(data: &[u8]) -> usize {
+    let mut out = Vec::new();
+    let mut encoder = brotli::CompressorWriter::new(&mut out, 1 << 16, 2, 24);
+    encoder
+        .write_all(data)
+        .and_then(|()| encoder.flush())
+        .expect("writing to memory can't fail");
+    drop(encoder);
+    out.len()
 }

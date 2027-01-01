@@ -1,358 +1,344 @@
-//! The primordial soup: `num_programs` tapes of 64 bytes, interacting in
-//! random ordered pairs each epoch. This is a faithful port of cubff
-//! `Simulation::RunSimulation` + `InitPrograms` + `MutateAndRunPrograms`,
-//! including the exact SplitMix64-based initialization, Fisher–Yates shuffle
-//! and per-byte mutation streams — so a run with the same seed produces the
-//! same bit streams as the reference (given the same interaction ordering).
+//! The soup: programs that meet in pairs, run joined together, and part.
 //!
-//! Parallelism: each epoch is two phases. Phase 1 executes every pair into a
-//! per-pair result slot (a pure function of `(seed, epoch, pi)`, disjoint
-//! writes). Phase 2 scatters results back into soup slots via
-//! `par_chunks_mut` + a slot→pair map. Deterministic regardless of thread
-//! count.
-
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+//! Everything random is a pure function of the seed, the epoch and a position, in
+//! exactly the original's way. So runs match it byte for byte, on any number of
+//! threads.
 
 use rayon::prelude::*;
 
-use crate::lang::{self, evaluate, PROG_LEN, STEP_BUDGET, TAPE_LEN};
 use crate::rng::{seed_fn, splitmix64};
-use crate::trace;
+use crate::trace::{self, Tracer};
+use crate::{Language, PROGRAM, TAPE};
 
-/// Reference default background mutation probability (1/(256*16) ≈ 0.024%),
-/// stored as a numerator over 2^30 like cubff (`1 << 18`).
-pub const DEFAULT_MUTATION_PROB: f64 = 1.0 / (256.0 * 16.0);
-
-#[derive(Clone, Debug)]
-pub struct Config {
-    /// Number of tapes in the soup (paper default: 2^17).
-    pub num_programs: usize,
-    /// Run seed.
-    pub seed: u64,
-    /// Per-byte background mutation probability, numerator over 2^30.
-    pub mutation_prob: u32,
-    /// Step budget per interaction (paper: 2^13).
-    pub step_budget: usize,
-    /// Maintain tracer tokens (needed for unique-token / transition metrics).
-    pub trace: bool,
-    /// Substrate language.
-    pub backend: Backend,
-}
-
-/// Which instruction set the soup evolves.
+/// Who can meet whom.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Backend {
-    /// Brainfuck-like BFF (the paper's main substrate).
-    Bff,
-    /// rSUBLEQ4 (the paper's counterexample substrate).
-    RSubleq4,
+pub enum World {
+    /// Any two programs.
+    Mixed { programs: usize },
+    /// Programs at most two steps apart, diagonals included. The edges are walls.
+    Grid { width: usize, height: usize },
 }
 
-impl Default for Backend {
-    fn default() -> Self {
-        Backend::Bff
-    }
-}
+const REACH: usize = 2;
 
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            num_programs: 128 * 1024,
-            seed: 0,
-            mutation_prob: (DEFAULT_MUTATION_PROB * (1u64 << 30) as f64).round() as u32,
-            step_budget: STEP_BUDGET,
-            trace: false,
-            backend: Backend::default(),
+impl World {
+    pub fn programs(self) -> usize {
+        match self {
+            World::Mixed { programs } => programs,
+            World::Grid { width, height } => width * height,
         }
     }
 }
 
-/// Convert a human mutation rate (e.g. 0.00024) to the packed numerator.
-#[inline]
-pub fn mutation_prob_from_f64(p: f64) -> u32 {
-    (p * (1u64 << 30) as f64).round() as u32
+#[derive(Clone)]
+pub struct Config {
+    pub world: World,
+    pub language: Language,
+    pub seed: u64,
+    /// The chance that a byte is replaced by a random one, per epoch.
+    pub mutation: f64,
+    /// The most steps a pair may run for.
+    pub steps: u32,
+    /// Follow where bytes come from (see [`crate::trace`]).
+    pub trace: bool,
 }
 
-/// Result of one pair interaction.
-#[derive(Clone, Copy)]
-struct Res {
-    tape: [u8; TAPE_LEN],
-    ttape: [u64; TAPE_LEN],
+/// The paper's default, about 0.024%.
+pub const MUTATION: f64 = 1.0 / 4096.0;
+
+impl Default for Config {
+    /// The paper's setup.
+    fn default() -> Self {
+        Config {
+            world: World::Mixed { programs: 1 << 17 },
+            language: Language::default(),
+            seed: 0,
+            mutation: MUTATION,
+            steps: 1 << 13,
+            trace: false,
+        }
+    }
 }
 
 pub struct Soup {
-    pub cfg: Config,
-    /// Flat soup: `num_programs * 64` bytes.
-    pub soup: Vec<u8>,
-    /// Parallel tracer-token array (only when `cfg.trace`).
+    pub config: Config,
+    /// Epochs run so far.
+    pub epoch: u64,
+    /// Instructions run so far.
+    pub ops: u64,
+    /// All programs, one after the other.
+    pub bytes: Vec<u8>,
+    /// A tracer token for every byte, if asked for. Whoever writes to `bytes` has to
+    /// keep these up to date.
     pub tokens: Option<Vec<u64>>,
-    /// Epoch shuffle buffer.
-    shuf: Vec<u32>,
-    /// Per-pair interaction results (phase-1 output).
-    res: Vec<Res>,
-    /// slot -> pair index map (phase-2 scatter).
-    owner: Vec<u32>,
-    pub total_ops: u64,
-    pub epochs_done: u64,
+    /// Room for the pairs while they run, and for their tokens.
+    tapes: Vec<[u8; TAPE]>,
+    tagged: Vec<[u64; TAPE]>,
 }
 
 impl Soup {
-    pub fn new(cfg: Config) -> Self {
-        assert_eq!(cfg.num_programs % 2, 0, "num_programs must be even");
-        let n = cfg.num_programs;
-        let tracing_default = cfg.trace;
-        let mut s = Self {
-            cfg,
-            soup: vec![0; n * PROG_LEN],
-            tokens: tracing_default.then(|| vec![0; n * PROG_LEN]),
-            shuf: vec![0; n],
-            res: vec![
-                Res {
-                    tape: [0; TAPE_LEN],
-                    ttape: [0; TAPE_LEN],
-                };
-                n / 2
-            ],
-            owner: vec![0; n],
-            total_ops: 0,
-            epochs_done: 0,
-        };
-        s.init();
-        s
-    }
-
-    /// (Re)initialize the soup. Matches cubff `InitPrograms`:
-    /// `byte = SplitMix64(64 * num * seed + 64 * index + i) % 256`.
-    pub fn init(&mut self) {
-        // cubff inits with `seed(0)` = seed_fn(params.seed, 0), not the raw
-        // seed — verified bit-exact against the reference's checkpoints.
-        let base = 64u64
-            .wrapping_mul(self.cfg.num_programs as u64)
-            .wrapping_mul(seed_fn(self.cfg.seed, 0));
-        for k in 0..self.cfg.num_programs {
-            let off = k * PROG_LEN;
-            for i in 0..PROG_LEN {
-                self.soup[off + i] = (splitmix64(base + 64 * k as u64 + i as u64) % 256) as u8;
-            }
-        }
-        if self.cfg.trace {
-            self.tokens = Some(
-                self.soup
-                    .iter()
-                    .enumerate()
-                    .map(|(pos, &b)| trace::pack(trace::INIT_EPOCH, pos as u64, b))
-                    .collect(),
-            );
+    pub fn new(config: Config) -> Self {
+        let programs = config.world.programs();
+        assert!(
+            programs > 0 && programs.is_multiple_of(2),
+            "programs meet in pairs, so there must be an even number of them"
+        );
+        let base = (programs as u64 * PROGRAM as u64).wrapping_mul(seed_fn(config.seed, 0));
+        let bytes: Vec<u8> = (0..(programs * PROGRAM) as u64)
+            .map(|i| splitmix64(base.wrapping_add(i)) as u8)
+            .collect();
+        let tokens = config.trace.then(|| {
+            bytes
+                .iter()
+                .enumerate()
+                .map(|(i, &b)| trace::token(trace::START, i as u64, b))
+                .collect()
+        });
+        Soup {
+            epoch: 0,
+            ops: 0,
+            tapes: vec![[0; TAPE]; programs / 2],
+            tagged: Vec::new(),
+            bytes,
+            tokens,
+            config,
         }
     }
 
-    /// Load soup bytes (and optionally tokens) from a checkpoint.
-    pub fn load(&mut self, soup: &[u8], tokens: Option<&[u64]>) {
-        assert_eq!(soup.len(), self.cfg.num_programs * PROG_LEN);
-        self.soup.copy_from_slice(soup);
-        if self.cfg.trace {
-            let toks = tokens.expect("tokens required when tracing");
-            assert_eq!(toks.len(), soup.len());
-            self.tokens = Some(toks.to_vec());
-        }
+    pub fn programs(&self) -> usize {
+        self.config.world.programs()
     }
 
-    /// One epoch: shuffle all programs, pair them up, mutate + execute each
-    /// pair, write both halves back. Returns the number of ops executed.
-    pub fn epoch(&mut self, epoch: u64) -> u64 {
-        let num = self.cfg.num_programs;
-        let mp = self.cfg.mutation_prob as u64;
-        // Reset to identity, then Fisher–Yates shuffle — identical to cubff
-        // (`for (i) s[i] = i;` + `do_shuffle`).
-        for i in 0..num {
-            self.shuf[i] = i as u32;
-        }
-        for i in (0..num).rev() {
-            // cubff do_shuffle: SplitMix64(seed(epoch * len + i)) % (i + 1)
-            let j = (splitmix64(seed_fn(
-                self.cfg.seed,
-                epoch.wrapping_mul(num as u64) + i as u64,
-            )) % (i as u64 + 1)) as usize;
-            self.shuf.swap(i, j);
-        }
-        let eseed = seed_fn(self.cfg.seed, epoch);
+    /// Run one epoch: every pair mutates, runs and parts again.
+    pub fn step(&mut self) {
+        let (order, meetings) = self.pair_up();
+        let key = seed_fn(self.config.seed, self.epoch).wrapping_mul(self.programs() as u64);
+        let Soup {
+            config,
+            epoch,
+            bytes,
+            tokens,
+            tapes,
+            tagged,
+            ..
+        } = self;
+        let chance = (config.mutation * (1u64 << 30) as f64).round() as u64;
+        let epoch = *epoch;
+        let pair = |k: usize| [order[2 * k] as usize, order[2 * k + 1] as usize];
 
-        let ops = AtomicU64::new(0);
-
-        // ---- Phase 1: execute each pair into its own result slot. ----
-        // rayon panics on wasm (no threads): sequential path there.
-        {
-            let soup = &self.soup;
-            let tokens = self.tokens.as_ref().map(|t| t.as_slice());
-            let shuf = &self.shuf;
-            #[cfg(not(target_family = "wasm"))]
-            self.res
+        self.ops += if let Some(tokens) = tokens {
+            tagged.resize(tapes.len(), [0; TAPE]);
+            let (from, tags) = (&*bytes, &*tokens);
+            let ops = tapes
                 .par_iter_mut()
+                .zip(tagged.par_iter_mut())
                 .enumerate()
-                .for_each(|(pi, r)| {
-                    eval_pair(
-                        pi,
-                        r,
-                        soup,
-                        tokens,
-                        shuf,
-                        epoch,
-                        eseed,
-                        num,
-                        mp,
-                        &ops,
-                        self.cfg.backend,
-                        self.cfg.step_budget,
-                    )
-                });
-            #[cfg(target_family = "wasm")]
-            for (pi, r) in self.res.iter_mut().enumerate() {
-                eval_pair(
-                    pi,
-                    r,
-                    soup,
-                    tokens,
-                    shuf,
-                    epoch,
-                    eseed,
-                    num,
-                    mp,
-                    &ops,
-                    self.cfg.backend,
-                    self.cfg.step_budget,
-                );
-            }
-        }
-
-        // ---- Phase 2: scatter results back into soup slots. ----
-        {
-            let (res, owner, shuf) = (&self.res, &mut self.owner, &self.shuf);
-            for pi in 0..num / 2 {
-                owner[shuf[2 * pi] as usize] = pi as u32;
-                owner[shuf[2 * pi + 1] as usize] = pi as u32;
-            }
-            self.soup
-                .par_chunks_mut(PROG_LEN)
-                .enumerate()
-                .for_each(|(slot, chunk)| {
-                    let pi = owner[slot] as usize;
-                    let off = if shuf[2 * pi] as usize != slot {
-                        PROG_LEN
-                    } else {
-                        0
-                    };
-                    chunk.copy_from_slice(&res[pi].tape[off..off + PROG_LEN]);
-                });
-            if let Some(toks) = &mut self.tokens {
-                toks.par_chunks_mut(PROG_LEN)
-                    .enumerate()
-                    .for_each(|(slot, chunk)| {
-                        let pi = owner[slot] as usize;
-                        let off = if shuf[2 * pi] as usize != slot {
-                            PROG_LEN
-                        } else {
-                            0
-                        };
-                        chunk.copy_from_slice(&res[pi].ttape[off..off + PROG_LEN]);
+                .map(|(k, (tape, tag))| {
+                    gather(from, pair(k), tape);
+                    gather(tags, pair(k), tag);
+                    mutate(tape, key.wrapping_add(k as u64), chance, |i, byte| {
+                        let position = pair(k)[i / PROGRAM] * PROGRAM + i % PROGRAM;
+                        tag[i] = trace::token(epoch, position as u64, byte);
                     });
-            }
-        }
-
-        self.total_ops += ops.load(Relaxed);
-        self.epochs_done += 1;
-        ops.load(Relaxed)
+                    meet(config, k < meetings, tape, tag)
+                });
+            let ops = ops.sum::<u64>();
+            tagged
+                .iter()
+                .enumerate()
+                .for_each(|(k, tag)| scatter(tokens, pair(k), tag));
+            ops
+        } else {
+            let from = &*bytes;
+            let ops = tapes.par_iter_mut().enumerate().map(|(k, tape)| {
+                gather(from, pair(k), tape);
+                mutate(tape, key.wrapping_add(k as u64), chance, |_, _| {});
+                meet(config, k < meetings, tape, &mut ())
+            });
+            ops.sum::<u64>()
+        };
+        tapes
+            .iter()
+            .enumerate()
+            .for_each(|(k, tape)| scatter(bytes, pair(k), tape));
+        self.epoch += 1;
     }
 
-    /// FNV-1a hash of the soup bytes (for determinism checks / dashboards).
-    pub fn soup_hash(&self) -> u64 {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        for &b in &self.soup {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    /// Programs two by two, and how many of these pairs meet. The rest only mutate.
+    fn pair_up(&self) -> (Vec<u32>, usize) {
+        let (seed, epoch) = (self.config.seed, self.epoch);
+        let queue = shuffled(self.programs(), seed, epoch);
+        let World::Grid { width, height } = self.config.world else {
+            let pairs = queue.len() / 2;
+            return (queue, pairs);
+        };
+        let mut met = vec![false; queue.len()];
+        let mut order = Vec::with_capacity(queue.len());
+        for me in queue {
+            let pick = seed_fn(seed, seed_fn(seed, epoch) ^ seed_fn(seed, me as u64));
+            let other = neighbour(width, height, me as usize, pick);
+            if !met[me as usize] && !met[other] {
+                (met[me as usize], met[other]) = (true, true);
+                order.extend([me, other as u32]);
+            }
         }
-        h
+        let meetings = order.len() / 2;
+        order.extend((0..).zip(met).filter(|(_, met)| !met).map(|(i, _)| i));
+        (order, meetings)
+    }
+
+    /// FNV-1a, to compare soups.
+    pub fn fingerprint(&self) -> u64 {
+        self.bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+            (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
+        })
     }
 }
 
-/// Re-export for convenience.
-pub use crate::lang::parse as parse_program;
-pub use lang::Op;
-
-
-/// One interaction: build tape from the pair, mutate, evaluate, store result.
-/// Free function so both the parallel and the wasm-sequential path share it.
-#[allow(clippy::too_many_arguments)]
-fn eval_pair(
-    pi: usize,
-    r: &mut Res,
-    soup: &[u8],
-    tokens: Option<&[u64]>,
-    shuf: &[u32],
-    epoch: u64,
-    eseed: u64,
-    num: usize,
-    mp: u64,
-    ops: &AtomicU64,
-    backend: Backend,
-    step_budget: usize,
-) {
-    let p1 = shuf[2 * pi] as usize;
-    let p2 = shuf[2 * pi + 1] as usize;
-
-    let mut tape = [0u8; TAPE_LEN];
-    for j in 0..PROG_LEN {
-        tape[j] = soup[p1 * PROG_LEN + j];
-        tape[PROG_LEN + j] = soup[p2 * PROG_LEN + j];
+/// The numbers below `n` in a random order.
+fn shuffled(n: usize, seed: u64, epoch: u64) -> Vec<u32> {
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    for i in (0..n as u64).rev() {
+        let j = splitmix64(seed_fn(seed, epoch.wrapping_mul(n as u64).wrapping_add(i))) % (i + 1);
+        order.swap(i as usize, j as usize);
     }
+    order
+}
 
-    let mut ttape = [0u64; TAPE_LEN];
-    if let Some(toks) = tokens {
-        for j in 0..PROG_LEN {
-            ttape[j] = toks[p1 * PROG_LEN + j];
-            ttape[PROG_LEN + j] = toks[p2 * PROG_LEN + j];
+/// One of the programs within reach, numbered row by row.
+fn neighbour(width: usize, height: usize, me: usize, pick: u64) -> usize {
+    let (x, y) = (me % width, me / width);
+    let (left, top) = (x.saturating_sub(REACH), y.saturating_sub(REACH));
+    let across = (x + REACH).min(width - 1) - left + 1;
+    let down = (y + REACH).min(height - 1) - top + 1;
+    let mut k = (pick % (across * down - 1) as u64) as usize;
+    // Step over myself.
+    k += (k >= (y - top) * across + (x - left)) as usize;
+    (top + k / across) * width + left + k % across
+}
+
+fn gather<T: Copy>(soup: &[T], pair: [usize; 2], tape: &mut [T; TAPE]) {
+    for (half, program) in pair.into_iter().enumerate() {
+        tape[half * PROGRAM..][..PROGRAM].copy_from_slice(&soup[program * PROGRAM..][..PROGRAM]);
+    }
+}
+
+fn scatter<T: Copy>(soup: &mut [T], pair: [usize; 2], tape: &[T; TAPE]) {
+    for (half, program) in pair.into_iter().enumerate() {
+        soup[program * PROGRAM..][..PROGRAM].copy_from_slice(&tape[half * PROGRAM..][..PROGRAM]);
+    }
+}
+
+fn mutate(tape: &mut [u8; TAPE], key: u64, chance: u64, mut changed: impl FnMut(usize, u8)) {
+    if chance == 0 {
+        return;
+    }
+    let base = key.wrapping_mul(TAPE as u64);
+    for (i, byte) in tape.iter_mut().enumerate() {
+        let draw = splitmix64(base.wrapping_add(i as u64));
+        if (draw >> 8) & ((1 << 30) - 1) < chance {
+            *byte = draw as u8;
+            changed(i, *byte);
         }
     }
+}
 
-    // Background mutation, identical to cubff's mutation stream.
-    if mp > 0 {
-        for j in 0..TAPE_LEN {
-            let rng = splitmix64(
-                ((num as u64)
-                    .wrapping_mul(eseed)
-                    .wrapping_add(pi as u64))
-                    .wrapping_mul(2 * PROG_LEN as u64)
-                    + j as u64,
-            );
-            let prob = (rng >> 8) & ((1u64 << 30) - 1);
-            if prob < mp {
-                let repl = (rng & 0xFF) as u8;
-                tape[j] = repl;
-                if tokens.is_some() {
-                    let pos = if j < PROG_LEN {
-                        p1 * PROG_LEN + j
-                    } else {
-                        p2 * PROG_LEN + (j - PROG_LEN)
-                    };
-                    ttape[j] = trace::pack(epoch, pos as u64, repl);
-                }
+fn meet<T: Tracer>(config: &Config, meets: bool, tape: &mut [u8; TAPE], tracer: &mut T) -> u64 {
+    if meets {
+        config.language.run(tape, config.steps, tracer) as u64
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neighbours_are_close_and_all_reachable() {
+        for (me, count) in [(0, 8), (2, 14), (22, 24)] {
+            let mut seen: Vec<usize> = (0..1000).map(|pick| neighbour(10, 5, me, pick)).collect();
+            seen.sort();
+            seen.dedup();
+            assert_eq!(seen.len(), count);
+            for n in seen {
+                assert!(
+                    n != me && (n % 10).abs_diff(me % 10) <= 2 && (n / 10).abs_diff(me / 10) <= 2
+                );
             }
         }
     }
 
-    let n = if backend == Backend::RSubleq4 {
-        crate::subleq::evaluate_subleq4(&mut tape, step_budget)
-    } else {
-        evaluate(
-            &mut tape,
-            if tokens.is_some() {
-                Some(&mut ttape)
-            } else {
-                None
+    #[test]
+    fn threads_never_change_a_run() {
+        for world in [
+            World::Mixed { programs: 512 },
+            World::Grid {
+                width: 32,
+                height: 16,
             },
-            step_budget,
-        )
-    };
-    r.tape = tape;
-    r.ttape = ttape;
-    ops.fetch_add(n as u64, Relaxed);
+        ] {
+            let grow = |threads| {
+                let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
+                pool.build().unwrap().install(|| {
+                    let mut soup = Soup::new(Config {
+                        world,
+                        ..Config::default()
+                    });
+                    (0..16).for_each(|_| soup.step());
+                    (soup.fingerprint(), soup.ops)
+                })
+            };
+            assert!(grow(1) == grow(2) && grow(1) == grow(7), "{world:?}");
+        }
+    }
+
+    #[test]
+    fn tracing_never_changes_a_run() {
+        for world in [
+            World::Mixed { programs: 512 },
+            World::Grid {
+                width: 32,
+                height: 16,
+            },
+        ] {
+            for name in Language::names() {
+                let grow = |trace, late| {
+                    let language = Language::named(name).unwrap();
+                    let mut soup = Soup::new(Config {
+                        world,
+                        language,
+                        trace,
+                        ..Config::default()
+                    });
+                    for epoch in 0..16 {
+                        if late && epoch == 8 {
+                            soup.tokens = Some(vec![0; soup.bytes.len()]);
+                        }
+                        soup.step();
+                    }
+                    soup
+                };
+                let (plain, traced, late) =
+                    (grow(false, false), grow(true, false), grow(false, true));
+                assert!(
+                    plain.bytes == traced.bytes && plain.ops == traced.ops,
+                    "{name} {world:?}"
+                );
+                assert!(
+                    plain.bytes == late.bytes,
+                    "{name} {world:?}, traced from halfway"
+                );
+                let tokens = traced.tokens.unwrap();
+                assert!(
+                    tokens
+                        .iter()
+                        .zip(&traced.bytes)
+                        .all(|(t, b)| *t as u8 == *b),
+                    "{name}: stale tokens"
+                );
+            }
+        }
+    }
 }

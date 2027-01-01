@@ -1,382 +1,249 @@
 //! `eigenlife`: grow, sweep and inspect soups of programs.
 
+use std::fmt::Display;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 
-use eigenlife::lang::{self, PROG_LEN};
-use eigenlife::metrics;
-use eigenlife::soup::{self, Config, Soup, DEFAULT_MUTATION_PROB};
-use eigenlife::spatial::{SpatialConfig, SpatialSoup};
+use eigenlife::{Config, Language, Metrics, Soup, World, MUTATION, PROGRAM, TAPE};
 
 #[derive(Parser)]
-#[command(name = "eigenlife", about = "Grow self-replicating programs from random bytes")]
+#[command(
+    name = "eigenlife",
+    about = "Grow self-replicating programs from random bytes"
+)]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    command: Command,
 }
 
 #[derive(Subcommand)]
-enum Cmd {
-    /// Run a primordial-soup simulation, streaming per-interval metrics.
-    Run(RunArgs),
-    /// Run a single BFF program on a 128-byte tape and show before/after.
+enum Command {
+    /// Grow one soup and measure it as it goes.
+    Run(Run),
+    /// Grow many soups, and count how many come alive and how many last.
+    Sweep(Sweep),
+    /// Grow a soup, then test which of its programs copy themselves.
+    SelfRep(SelfRep),
+    /// Run a single program next to an empty one, and show what it does.
     RunSingle {
-        /// Program text: chars from []+-.,<>{} plus '0' for null.
+        /// The program as numbers, such as "9 16 -3". BFF also takes symbols, such as
+        /// "[[{.>]-]", with 0 for a zero byte and _ for one that does nothing.
+        #[arg(allow_hyphen_values = true)]
         program: String,
+        #[arg(long, default_value = "bff_noheads", value_parser = language)]
+        lang: Language,
         #[arg(long, default_value_t = 8192)]
-        steps: usize,
+        steps: u32,
     },
-    /// Run many independent soups and count how many come alive, and how many last.
-    Sweep(SweepArgs),
-    /// Run the §2.2 spatial (toroidal, radius-2 neighbourhood) soup.
-    Spatial(SpatialArgs),
-    /// Re-run a soup to an epoch and score every program for self-replication.
-    SelfRep(SelfRepArgs),
+    /// List the built-in languages.
+    Languages,
 }
 
-#[derive(clap::Args)]
-struct RunArgs {
-    #[arg(long, default_value_t = 0)]
-    seed: u64,
-    #[arg(long, default_value_t = 128 * 1024, value_parser = even)]
+/// What makes a universe, apart from its seed.
+#[derive(Args)]
+struct Universe {
+    /// A built-in language (see `eigenlife languages`) or a file with your own.
+    #[arg(long, default_value = "bff_noheads", value_parser = language)]
+    lang: Language,
+    /// How many programs, if any two can meet.
+    #[arg(long, default_value_t = 1 << 17)]
     num: usize,
-    #[arg(long, default_value_t = 16_384)]
-    epochs: u64,
-    /// Background mutation probability per byte per epoch.
-    #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
+    /// Put the programs on a grid, such as 240x135, where only neighbours meet.
+    #[arg(long, value_parser = grid, conflicts_with = "num")]
+    grid: Option<World>,
+    /// The chance that a byte mutates, per epoch.
+    #[arg(long, default_value_t = MUTATION, value_parser = chance)]
     mut_rate: f64,
-    /// Emit metrics every this many epochs.
-    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
-    interval: u64,
-    /// Write metrics as JSONL to this file ('-' = stdout).
-    #[arg(long)]
-    out: Option<PathBuf>,
-    /// Maintain tracer tokens, to count distinct lineages.
-    #[arg(long)]
-    trace: bool,
-    /// Substrate: bff (default) or subleq.
-    #[arg(long, default_value = "bff")]
-    backend: String,
-    /// Directory for raw soup snapshots (for dashboard playback).
-    #[arg(long)]
-    snapshots: Option<PathBuf>,
-    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
-    snapshot_interval: u64,
-    /// Only print a final summary line.
-    #[arg(short, long)]
-    quiet: bool,
 }
 
-#[derive(clap::Args)]
-struct SpatialArgs {
-    #[arg(long, default_value_t = 240)]
-    width: usize,
-    #[arg(long, default_value_t = 135)]
-    height: usize,
+impl Universe {
+    fn soup(&self, seed: u64, trace: bool) -> Soup {
+        let world = self.grid.unwrap_or(World::Mixed { programs: self.num });
+        if world.programs() == 0 || world.programs() % 2 == 1 {
+            fail("programs meet in pairs, so there must be an even number of them");
+        }
+        let language = self.lang.clone();
+        Soup::new(Config {
+            world,
+            language,
+            seed,
+            mutation: self.mut_rate,
+            trace,
+            ..Config::default()
+        })
+    }
+}
+
+#[derive(Args)]
+struct Run {
+    #[command(flatten)]
+    universe: Universe,
     #[arg(long, default_value_t = 0)]
     seed: u64,
     #[arg(long, default_value_t = 16_384)]
     epochs: u64,
-    #[arg(long, default_value_t = 1.0 / (256.0 * 16.0))]
-    mut_rate: f64,
+    /// Measure every this many epochs.
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
+    /// Write one JSON line per measurement to this file ("-" for the screen).
     #[arg(long)]
     out: Option<PathBuf>,
+    /// Follow bytes as they are copied, and count how many origins are left. Forth's
+    /// stack and SUBLEQ's subtractions end the trail.
     #[arg(long)]
     trace: bool,
+    /// Save the soup to this folder now and then, to replay it in the native app.
     #[arg(long)]
     snapshots: Option<PathBuf>,
     #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_interval: u64,
+    /// Only print a summary at the end.
     #[arg(short, long)]
     quiet: bool,
 }
 
-#[derive(clap::Args)]
-struct SweepArgs {
+#[derive(Args)]
+struct Sweep {
+    #[command(flatten)]
+    universe: Universe,
+    /// How many soups, with seeds from 0 up.
     #[arg(long, default_value_t = 100)]
-    runs: usize,
+    runs: u64,
     #[arg(long, default_value_t = 16_384)]
     epochs: u64,
+    /// Measure every this many epochs.
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
-    #[arg(long, default_value_t = 256, value_parser = even)]
-    num: usize,
-    #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
-    mut_rate: f64,
-    /// CSV output path ('-' = stdout).
+    /// Write the results to this CSV file ("-" for the screen).
     #[arg(long, default_value = "-")]
     out: PathBuf,
-    /// Substrate: bff (default) or subleq.
-    #[arg(long, default_value = "bff")]
-    backend: String,
 }
 
-#[derive(clap::Args)]
-struct SelfRepArgs {
+#[derive(Args)]
+struct SelfRep {
+    #[command(flatten)]
+    universe: Universe,
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    #[arg(long, default_value_t = 16 * 1024, value_parser = even)]
-    num: usize,
-    /// Epoch to evaluate (soup is replayed deterministically up to it).
+    /// Test the soup after this many epochs.
     #[arg(long, default_value_t = 2_400)]
     epoch: u64,
-    #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
-    mut_rate: f64,
-    /// Print up to this many replicators (0 = all).
+    /// Show at most this many replicators (0 for all).
     #[arg(long, default_value_t = 8)]
     show: usize,
 }
 
 fn main() {
-    match Cli::parse().cmd {
-        Cmd::Run(a) => run(a),
-        Cmd::RunSingle { program, steps } => run_single(&program, steps),
-        Cmd::Sweep(a) => sweep(a),
-        Cmd::Spatial(a) => spatial(a),
-        Cmd::SelfRep(a) => selfrep(a),
+    match Cli::parse().command {
+        Command::Run(a) => run(a),
+        Command::Sweep(a) => sweep(a),
+        Command::SelfRep(a) => self_rep(a),
+        Command::RunSingle {
+            program,
+            lang,
+            steps,
+        } => run_single(&program, &lang, steps),
+        Command::Languages => {
+            for name in Language::names() {
+                let language = Language::named(name).unwrap();
+                say(format!("{name:<20}{}. {}", language.title, language.about));
+            }
+        }
     }
 }
 
-fn selfrep(a: SelfRepArgs) {
-    use rayon::prelude::*;
-    let cfg = Config {
-        num_programs: a.num,
-        seed: a.seed,
-        mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
-        step_budget: lang::STEP_BUDGET,
-        trace: false,
-        backend: eigenlife::soup::Backend::Bff,
-    };
-    let mut sim = Soup::new(cfg);
-    for e in 0..a.epoch {
-        sim.epoch(e);
-    }
-    let (soup, num, seed) = (&sim.soup, a.num, a.seed);
-    // The original draws the random partners from the last epoch it ran.
-    let partners = eigenlife::rng::seed_fn(seed, a.epoch.saturating_sub(1));
-    let scored: Vec<(usize, u64)> = (0..num)
-        .into_par_iter()
-        .map(|i| (i, eigenlife::selfrep::check_self_rep(soup, i, num, partners)))
-        .collect();
-    let reps: Vec<(usize, u64)> = scored
-        .into_iter()
-        .filter(|(_, s)| *s >= eigenlife::selfrep::K_SELFREP_THRESHOLD)
-        .collect();
-    println!(
-        "epoch {} (seed {}): {}/{} programs self-replicate (score >= {})",
-        a.epoch, seed, reps.len(), num, eigenlife::selfrep::K_SELFREP_THRESHOLD
-    );
-    let lim = if a.show == 0 { reps.len() } else { a.show.min(reps.len()) };
-    for &(i, s) in reps.iter().take(lim) {
-        let tape = &soup[i * PROG_LEN..(i + 1) * PROG_LEN];
-        let view = eigenlife::text::bff_view(tape).unwrap_or_default();
-        println!(
-            "  [{i}] score={s}  bff={view}  b64={}",
-            eigenlife::text::base64(tape)
-        );
-    }
-}
-
-fn spatial(a: SpatialArgs) {
-    let cfg = SpatialConfig {
-        width: a.width,
-        height: a.height,
-        seed: a.seed,
-        mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
-        step_budget: lang::STEP_BUDGET,
-        trace: a.trace,
-        radius: 2,
-    };
-    let mut sim = SpatialSoup::new(cfg);
+fn run(a: Run) {
+    let mut soup = a.universe.soup(a.seed, a.trace);
     let mut out = a.out.as_deref().map(open);
     if let Some(dir) = &a.snapshots {
-        fs::create_dir_all(dir).expect("create snapshots dir");
+        fs::create_dir_all(dir)
+            .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", dir.display())));
     }
     let start = Instant::now();
-    for epoch in 0..a.epochs {
-        sim.epoch(epoch);
-        let e = epoch + 1;
-        if e % a.interval == 0 {
-            let m = metrics::compute(&sim.soup, sim.tokens.as_deref(), e, sim.total_ops);
-            if let Some(w) = out.as_mut() {
-                writeln!(w, "{}", metrics::metrics_to_json(&m, sim.soup_hash())).ok();
+    let (mut last, mut last_ops) = (start, 0);
+    while soup.epoch < a.epochs {
+        soup.step();
+        let epoch = soup.epoch;
+        if epoch.is_multiple_of(a.interval) && (out.is_some() || !a.quiet) {
+            let m = soup.measure();
+            if let Some(out) = &mut out {
+                put(out, json(&soup, &m));
             }
             if !a.quiet {
+                let speed = (soup.ops - last_ops) as f64 / last.elapsed().as_secs_f64() / 1e6;
                 eprintln!(
-                    "epoch {e:>7}  h0={:.3}  he={:+.4}  brotli={}  uniq={:?}  zero={:.3}",
-                    m.h0, m.higher_entropy, m.brotli_size, m.unique_tokens, m.zero_frac,
+                    "epoch {epoch:>7}  complexity {:>6.3}  zeros {:>5.1}%{}  {speed:>7.0} M instructions/s",
+                    m.complexity,
+                    m.zeros * 100.0,
+                    m.unique_tokens.map_or(String::new(), |t| format!("  origins {t}")),
                 );
+                (last, last_ops) = (Instant::now(), soup.ops);
             }
-            if let Some(dir) = &a.snapshots {
-                if e % a.snapshot_interval == 0 {
-                    fs::write(dir.join(format!("{:09}.bin", e)), &sim.soup)
-                        .expect("write snapshot");
-                }
-            }
+        }
+        if let Some(dir) = a
+            .snapshots
+            .as_ref()
+            .filter(|_| epoch.is_multiple_of(a.snapshot_interval))
+        {
+            let path = dir.join(format!("{epoch:09}.bin"));
+            fs::write(&path, &soup.bytes)
+                .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
         }
     }
     eprintln!(
-        "done: {} epochs, {} ops, {:.1}s",
-        a.epochs, sim.total_ops, start.elapsed().as_secs_f64()
+        "done: {} epochs, {} instructions, {:.1}s",
+        soup.epoch,
+        soup.ops,
+        start.elapsed().as_secs_f64()
     );
 }
 
-/// Start a fresh output file, folders included. "-" is standard output.
-fn open(path: &Path) -> Box<dyn Write> {
-    if path.as_os_str() == "-" {
-        return Box::new(io::stdout());
-    }
-    let file = path
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| fs::File::create(path));
-    match file {
-        Ok(f) => Box::new(f),
-        Err(e) => {
-            eprintln!("cannot write {}: {e}", path.display());
-            std::process::exit(1);
-        }
-    }
+/// The names the original's logs use, so results can be compared.
+fn json(soup: &Soup, m: &Metrics) -> String {
+    let bits = m.compressed as f64 * 8.0 / soup.bytes.len() as f64;
+    format!(
+        "{{\"epoch\":{},\"brotli_size\":{},\"brotli_bpb\":{bits:.6},\"h0\":{:.6},\"higher_entropy\":{:.6},\
+         \"zero_frac\":{:.6},\"unique_tokens\":{},\"ops\":{},\"soup_hash\":{}}}",
+        soup.epoch,
+        m.compressed,
+        m.entropy,
+        m.complexity,
+        m.zeros,
+        m.unique_tokens.map_or("null".into(), |t| t.to_string()),
+        soup.ops,
+        soup.fingerprint(),
+    )
 }
 
-/// Programs meet in pairs, so a mixed soup needs an even number of them.
-fn even(s: &str) -> Result<usize, String> {
-    match s.parse::<usize>() {
-        Ok(n) if n > 0 && n % 2 == 0 => Ok(n),
-        Ok(_) => Err("must be even and above zero".into()),
-        Err(e) => Err(e.to_string()),
-    }
-}
-
-fn backend(name: &str) -> eigenlife::soup::Backend {
-    match name {
-        "subleq" => eigenlife::soup::Backend::RSubleq4,
-        _ => eigenlife::soup::Backend::Bff,
-    }
-}
-
-fn run(a: RunArgs) {
-    let cfg = Config {
-        num_programs: a.num,
-        seed: a.seed,
-        mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
-        step_budget: lang::STEP_BUDGET,
-        trace: a.trace,
-        backend: backend(a.backend.as_str()),
-    };
-    let mut sim = Soup::new(cfg);
-    if let Some(dir) = &a.snapshots {
-        fs::create_dir_all(dir).expect("create snapshots dir");
-    }
-
-    let mut out = a.out.as_deref().map(open);
-
-    let start = Instant::now();
-    let mut last_report = Instant::now();
-    for epoch in 0..a.epochs {
-        let ops = sim.epoch(epoch);
-        let e = epoch + 1;
-        if e % a.interval == 0 {
-            let m = metrics::compute(&sim.soup, sim.tokens.as_deref(), e, sim.total_ops);
-            if let Some(w) = out.as_mut() {
-                writeln!(w, "{}", metrics::metrics_to_json(&m, sim.soup_hash())).ok();
-            }
-            if !a.quiet {
-                let el = last_report.elapsed().as_secs_f64();
-                let mops = ops as f64 / el.max(1e-9) / 1e6;
-                eprintln!(
-                    "epoch {e:>7}  {mops:>9.1} MOps/s  h0={:.3}  he={:+.4}  brotli={}  uniq={:?}  zero={:.3}",
-                    m.h0,
-                    m.higher_entropy,
-                    m.brotli_size,
-                    m.unique_tokens,
-                    m.zero_frac,
-                );
-                last_report = Instant::now();
-            }
-            if let Some(dir) = &a.snapshots {
-                if e % a.snapshot_interval == 0 {
-                    let path = dir.join(format!("{:09}.bin", e));
-                    fs::write(&path, &sim.soup).expect("write snapshot");
-                }
-            }
-        }
-    }
-    let el = start.elapsed().as_secs_f64();
-    eprintln!(
-        "done: {} epochs, {} total ops, {:.1}s ({:.1} MOps/s avg)",
-        a.epochs,
-        sim.total_ops,
-        el,
-        sim.total_ops as f64 / el / 1e6
+fn sweep(a: Sweep) {
+    let mut out = open(&a.out);
+    put(
+        &mut out,
+        "seed,takeover_epoch,final_epoch,final_higher_entropy,final_zero_frac",
     );
-}
-
-fn run_single(program: &str, steps: usize) {
-    let parsed = lang::parse(program);
-    assert!(parsed.len() <= PROG_LEN, "program longer than one tape");
-    let mut tape = [0u8; 128];
-    tape[..parsed.len()].copy_from_slice(&parsed);
-    println!("before: {}", render(&tape));
-    let ops = lang::evaluate(&mut tape, None, steps);
-    println!("after:  {}", render(&tape));
-    println!("ops: {ops} (budget {steps})");
-}
-
-/// Render a tape as a string: printable bytes as-is, null as '0', else '.'.
-fn render(tape: &[u8]) -> String {
-    tape.iter()
-        .map(|&b| match b {
-            0 => '0',
-            b if b.is_ascii_graphic() => b as char,
-            _ => '.',
-        })
-        .collect()
-}
-
-fn sweep(a: SweepArgs) {
-    let mut sink = open(&a.out);
-    writeln!(sink, "seed,takeover_epoch,final_epoch,final_higher_entropy,final_zero_frac").ok();
-
-    let (mut born, mut lasted) = (0usize, 0usize);
+    let (mut born, mut lasted) = (0, 0);
     for seed in 0..a.runs {
-        let cfg = Config {
-            num_programs: a.num,
-            seed: seed as u64,
-            mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
-            step_budget: lang::STEP_BUDGET,
-            trace: false,
-            backend: backend(a.backend.as_str()),
-        };
-        let mut sim = Soup::new(cfg);
-        let mut takeover: Option<u64> = None;
-        let mut last = metrics::Metrics::default();
-        for epoch in 1..=a.epochs {
-            sim.epoch(epoch - 1);
-            if epoch % a.interval == 0 || epoch == a.epochs {
-                last = metrics::compute(&sim.soup, None, epoch, sim.total_ops);
-                if takeover.is_none() && last.alive() {
-                    takeover = Some(epoch);
+        let mut soup = a.universe.soup(seed, false);
+        let mut takeover = None;
+        let mut last = Metrics::default();
+        while soup.epoch < a.epochs {
+            soup.step();
+            if soup.epoch.is_multiple_of(a.interval) || soup.epoch == a.epochs {
+                last = soup.measure();
+                if last.alive() {
+                    takeover.get_or_insert(soup.epoch);
                 }
             }
         }
-        born += takeover.is_some() as usize;
-        lasted += last.alive() as usize;
-        writeln!(
-            sink,
-            "{seed},{},{},{:.4},{:.4}",
-            takeover.map(|t| t.to_string()).unwrap_or_default(),
-            last.epoch,
-            last.higher_entropy,
-            last.zero_frac
-        )
-        .ok();
+        born += takeover.is_some() as u64;
+        lasted += last.alive() as u64;
+        let epoch = takeover.map_or(String::new(), |t| t.to_string());
+        let end = format!("{},{:.4},{:.4}", soup.epoch, last.complexity, last.zeros);
+        put(&mut out, format!("{seed},{epoch},{end}"));
         let fate = match (takeover, last.alive()) {
             (None, _) => "never came alive".to_string(),
             (Some(t), true) => format!("came alive by epoch {t}"),
@@ -384,5 +251,106 @@ fn sweep(a: SweepArgs) {
         };
         eprintln!("seed {seed}: {fate}");
     }
-    eprintln!("came alive: {born}/{}, still alive at the end: {lasted}/{}", a.runs, a.runs);
+    eprintln!(
+        "came alive: {born}/{}, still alive at the end: {lasted}/{}",
+        a.runs, a.runs
+    );
+}
+
+fn self_rep(a: SelfRep) {
+    let mut soup = a.universe.soup(a.seed, false);
+    while soup.epoch < a.epoch {
+        soup.step();
+    }
+    let (language, n) = (&soup.config.language, soup.programs());
+    let found = soup.replicators();
+    say(format!(
+        "epoch {} (seed {}): {} of {n} programs copy themselves",
+        a.epoch,
+        a.seed,
+        found.len()
+    ));
+    for &(i, score) in found.iter().take(if a.show == 0 { n } else { a.show }) {
+        let program = &soup.bytes[i * PROGRAM..][..PROGRAM];
+        let code: String = program.iter().filter_map(|&b| language.symbol(b)).collect();
+        say(format!(
+            "  [{i}] score {score}  {code}\n    {}",
+            Language::numbers(program)
+        ));
+    }
+}
+
+fn run_single(program: &str, language: &Language, steps: u32) {
+    let program = language.parse(program).unwrap_or_else(|e| fail(e));
+    let mut tape = [0; TAPE];
+    tape[..program.len()].copy_from_slice(&program);
+    let show = |tape: &[u8]| {
+        tape.chunks(PROGRAM)
+            .map(|half| language.text(half))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    };
+    say(format!("before: {}", show(&tape)));
+    let ran = language.run(&mut tape, steps, &mut ());
+    say(format!("after:  {}", show(&tape)));
+    say(format!("{ran} instructions ran"));
+}
+
+fn language(text: &str) -> Result<Language, String> {
+    if let Some(language) = Language::named(text) {
+        return Ok(language);
+    }
+    match fs::read_to_string(text) {
+        Ok(file) => Language::from_text(&file),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err("no built-in language or file has this name; `eigenlife languages` lists the built-in ones".into()),
+        Err(e) => Err(format!("cannot read it: {e}")),
+    }
+}
+
+fn grid(text: &str) -> Result<World, String> {
+    let (w, h) = text
+        .split_once('x')
+        .ok_or("write it as WIDTHxHEIGHT, such as 240x135")?;
+    let size = |s: &str| s.parse().map_err(|_| format!("\"{s}\" is not a number"));
+    Ok(World::Grid {
+        width: size(w)?,
+        height: size(h)?,
+    })
+}
+
+fn chance(text: &str) -> Result<f64, String> {
+    text.parse()
+        .ok()
+        .filter(|p| (0.0..=1.0).contains(p))
+        .ok_or("must be between 0 and 1".into())
+}
+
+/// Start a fresh output file, folders included. "-" is the screen.
+fn open(path: &Path) -> Box<dyn Write> {
+    if path.as_os_str() == "-" {
+        return Box::new(io::stdout());
+    }
+    let folder = path.parent().map_or(Ok(()), fs::create_dir_all);
+    match folder.and_then(|()| fs::File::create(path)) {
+        Ok(file) => Box::new(file),
+        Err(e) => fail(format!("cannot write {}: {e}", path.display())),
+    }
+}
+
+fn say(line: impl Display) {
+    put(&mut io::stdout(), line);
+}
+
+/// Write a line, and stop quietly if nobody reads any further, as in `| head`.
+fn put(out: &mut dyn Write, line: impl Display) {
+    match writeln!(out, "{line}") {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => std::process::exit(0),
+        Err(e) => fail(format!("cannot write the results: {e}")),
+    }
+}
+
+fn fail(why: impl Display) -> ! {
+    eprintln!("{why}");
+    std::process::exit(1);
 }
