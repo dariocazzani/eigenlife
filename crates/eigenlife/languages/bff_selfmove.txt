@@ -1,0 +1,12 @@
+title BFF, moving copy
+about Seven instructions and free heads. Copying also moves the second head along.
+heads tape
+> 0
+< 1
++ 2
+- 3
+; 4
+[ 5
+] 6
+# 128 is 0 on a tape of 128 bytes, and not a zero byte.
+replicator 64 128 [;>]

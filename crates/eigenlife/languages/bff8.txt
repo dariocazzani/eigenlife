@@ -1,0 +1,15 @@
+title BFF, short jumps
+about Free heads. Brackets jump 8 steps and don't look for a match.
+heads tape
+( [
+) ]
++ +
+- -
+. .
+, ,
+< <
+> >
+{ {
+} }
+# 128 is 0 on a tape of 128 bytes, and not a zero byte.
+replicator 128 64 ___.>}___)

@@ -1,0 +1,15 @@
+title BFF, free heads
+about The first two bytes of a pair say where its heads start.
+heads tape
+[ [
+] ]
++ +
+- -
+. .
+, ,
+< <
+> >
+{ {
+} }
+# 128 is 0 on a tape of 128 bytes, and not a zero byte.
+replicator 128 64 [.>}]

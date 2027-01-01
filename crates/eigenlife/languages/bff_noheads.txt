@@ -1,0 +1,13 @@
+title BFF
+about The paper's language: ten instructions, one byte each.
+[ [
+] ]
++ +
+- -
+. .
+, ,
+< <
+> >
+{ {
+} }
+mirrored [{.>]

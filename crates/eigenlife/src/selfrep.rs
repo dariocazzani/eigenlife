@@ -1,68 +1,64 @@
-//! Port of cubff's `CheckSelfRep`: does a program copy itself?
+//! Does a program copy itself? The original's `CheckSelfRep`.
 //!
-//! It runs against several random partners, for several generations each. The
-//! score counts the bytes of the program that keep coming back in both halves of
-//! the tape.
+//! The program runs against several random partners, for several generations each.
+//! The score counts the bytes that keep coming back in both halves of the tape.
 
-use crate::lang::{self, PROG_LEN, STEP_BUDGET};
-use crate::rng::splitmix64;
+use rayon::prelude::*;
 
-/// Iterations (noise partners) used by the reference.
-pub const K_NUM_ITERS: usize = 13;
-/// Extra generations per iteration.
-pub const K_NUM_EXTRA_GENS: usize = 4;
-/// The original calls a program a self-replicator from this score up, out of 64.
-pub const K_SELFREP_THRESHOLD: u64 = 5;
+use crate::rng::{seed_fn, splitmix64};
+use crate::{Config, Language, Soup, PROGRAM, TAPE};
 
-/// Score program `index` of `programs` (tapes of [`PROG_LEN`] bytes). `seed`
-/// picks the random partners; the original uses `seed_fn(run_seed, last_epoch)`.
-pub fn check_self_rep(
-    programs: &[u8],
-    index: usize,
-    num_programs: usize,
-    seed: u64,
-) -> u64 {
-    const N: usize = PROG_LEN; // kSingleTapeSize == 64
-    let mut tapes = [[0u8; 2 * N]; K_NUM_ITERS];
-    let local_seed = splitmix64((num_programs as u64).wrapping_mul(seed).wrapping_add(index as u64));
-    for i in 0..K_NUM_ITERS {
-        let mut noise = [0u8; N];
-        for j in 0..N {
-            noise[j] =
-                (splitmix64(local_seed ^ splitmix64(((i + 1) * N + j) as u64)) % 256) as u8;
-        }
-        let tape = &mut tapes[i];
-        for j in 0..N {
-            tape[j] = programs[index * N + j];
-            tape[j + N] = noise[j];
-        }
-        lang::evaluate(tape, None, STEP_BUDGET);
-        for _ in 0..K_NUM_EXTRA_GENS {
-            for j in 0..N {
-                tape[j] = tape[j + N];
-                tape[j + N] = noise[j];
-            }
-            lang::evaluate(tape, None, STEP_BUDGET);
-        }
+const PARTNERS: usize = 13;
+const GENERATIONS: usize = 5;
+/// The original calls a program a replicator from this score up, out of 64.
+pub const REPLICATES: u32 = 5;
+
+impl Soup {
+    /// The programs that copy themselves and their scores, as the original counts them.
+    pub fn replicators(&self) -> Vec<(usize, u32)> {
+        let Config {
+            language,
+            seed,
+            steps,
+            ..
+        } = &self.config;
+        // The original draws the partners from the last epoch it ran.
+        let seed = seed_fn(*seed, self.epoch.saturating_sub(1));
+        let first = (self.programs() as u64).wrapping_mul(seed);
+        let score = |(i, p)| (i, score(language, p, first.wrapping_add(i as u64), *steps));
+        let programs = self.bytes.par_chunks(PROGRAM).enumerate();
+        programs
+            .map(score)
+            .filter(|(_, score)| *score >= REPLICATES)
+            .collect()
     }
-    let mut res = [0u64; 2];
-    for i in 0..2 * N {
-        for a in 0..K_NUM_ITERS {
-            let mut count = 1;
-            // First half must match the original program to count at all.
-            if i < N && tapes[a][i] != programs[index * N + i] {
-                continue;
+}
+
+/// Score a program. `key` picks its random partners.
+pub fn score(language: &Language, program: &[u8], key: u64, steps: u32) -> u32 {
+    let key = splitmix64(key);
+    let tapes: Vec<[u8; TAPE]> = (1..=PARTNERS)
+        .map(|partner| {
+            let noise: [u8; PROGRAM] = std::array::from_fn(|i| {
+                splitmix64(key ^ splitmix64((partner * PROGRAM + i) as u64)) as u8
+            });
+            let mut tape = [0; TAPE];
+            tape[PROGRAM..].copy_from_slice(program);
+            for _ in 0..GENERATIONS {
+                tape.copy_within(PROGRAM.., 0);
+                tape[PROGRAM..].copy_from_slice(&noise);
+                language.run(&mut tape, steps, &mut ());
             }
-            for b in a + 1..K_NUM_ITERS {
-                if tapes[a][i] == tapes[b][i] {
-                    count += 1;
-                }
-            }
-            if count > K_NUM_ITERS / 4 {
-                res[i / N] += 1;
-                break;
-            }
-        }
-    }
-    res[0].min(res[1])
+            tape
+        })
+        .collect();
+    let keeps = |i: usize| {
+        (0..PARTNERS).any(|a| {
+            let byte = tapes[a][i];
+            let agree = tapes[a..].iter().filter(|t| t[i] == byte).count();
+            agree > PARTNERS / 4 && (i >= PROGRAM || byte == program[i])
+        })
+    };
+    let count = |half: usize| (0..PROGRAM).filter(|i| keeps(half * PROGRAM + i)).count() as u32;
+    count(0).min(count(1))
 }

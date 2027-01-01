@@ -25,7 +25,7 @@ uniform float high;
 uniform int cols;
 uniform int count;
 uniform int chosen;
-uniform int byLineage;
+uniform int byFamily;
 uniform vec3 ground;
 uniform vec3 mark;
 out vec4 color;
@@ -34,7 +34,7 @@ vec3 at(vec2 b) {
   ivec2 tile = ivec2(floor(b / 8.0));
   int p = tile.y * cols + tile.x;
   if (b.x < 0.0 || b.y < 0.0 || tile.x >= cols || p >= count) return ground;
-  if (byLineage == 1) {
+  if (byFamily == 1) {
     uint k = texelFetch(kin, ivec2(p % ${KIN_ROW}, p / ${KIN_ROW}), 0).r;
     return texelFetch(stain, ivec2(int(k), 1), 0).rgb;
   }
@@ -72,7 +72,7 @@ export class View {
     this.canvas = stage.querySelector('#soup');
     this.text = stage.querySelector('#glyphs').getContext('2d');
     this.data = null;
-    this.byLineage = false;
+    this.byFamily = false;
     this.chosen = -1;
     this.cell = 0; // css pixels per byte; 0 until first fitted
     this.x = 0; // where the soup's corner sits, in css pixels
@@ -115,7 +115,7 @@ export class View {
     });
   }
 
-  /** The colours of a theme: 256 bytes, then 256 lineages. */
+  /** The colors of a theme: 256 bytes, then 256 families. */
   dress(theme) {
     this.theme = theme;
     const { gl } = this;
@@ -218,7 +218,7 @@ export class View {
     gl.uniform1i(this.at('cols'), data.cols);
     gl.uniform1i(this.at('count'), data.count);
     gl.uniform1i(this.at('chosen'), this.chosen);
-    gl.uniform1i(this.at('byLineage'), this.byLineage ? 1 : 0);
+    gl.uniform1i(this.at('byFamily'), this.byFamily ? 1 : 0);
     gl.uniform3fv(this.at('ground'), theme.ground);
     gl.uniform3fv(this.at('mark'), theme.mark);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -232,7 +232,7 @@ export class View {
     const { text, cell, data, theme, size } = this;
     text.setTransform(size.dpr, 0, 0, size.dpr, 0, 0);
     text.clearRect(0, 0, size.width, size.height);
-    if (cell < GLYPH_SIZE || this.byLineage) return;
+    if (cell < GLYPH_SIZE || this.byFamily) return;
     text.font = `500 ${cell * 0.62}px "Martian Mono", monospace`;
     text.textAlign = 'center';
     text.textBaseline = 'middle';
@@ -244,9 +244,9 @@ export class View {
       for (let x = x0; x < x1; x++) {
         const p = (y >> 3) * data.cols + (x >> 3);
         const byte = data.soup[p * 64 + (y & 7) * 8 + (x & 7)];
-        if (p >= data.count || byte <= 32 || byte > 126) continue;
+        if (p >= data.count || !theme.glyph[byte]) continue;
         text.fillStyle = theme.ink[byte];
-        text.fillText(String.fromCharCode(byte), this.x + (x + 0.5) * cell, this.y + (y + 0.53) * cell);
+        text.fillText(theme.glyph[byte], this.x + (x + 0.5) * cell, this.y + (y + 0.53) * cell);
       }
     }
   }

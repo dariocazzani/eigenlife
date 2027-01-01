@@ -1,0 +1,13 @@
+title BFF, short jumps, fixed heads
+about Brackets jump 8 steps and don't look for a match.
+( [
+) ]
++ +
+- -
+. .
+, ,
+< <
+> >
+{ {
+} }
+mirrored _{.>____)

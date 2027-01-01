@@ -1,75 +1,70 @@
-//! rSUBLEQ4 — the paper's counterexample substrate (§"minimalistic language
-//! where self-replicators are possible but have not been observed").
-//!
-//! A tape of 128 bytes; a 4-byte instruction at `pos`: relative offsets
-//! `a,b,c` in bytes 0..2, a signed jump in byte 3.
-//! `tape[sa] = tape[sb] - tape[sc]` where `s? = (pos + tape[pos+?]) % 128`;
-//! if the result is zero or negative, jump, else advance 4.
-//! Ported verbatim from `reference/cubff/rsubleq4.cu`.
+//! SUBLEQ: one instruction, subtract and jump if the result is zero or negative.
 
-use crate::lang::TAPE_LEN;
+use crate::trace::Tracer;
+use crate::TAPE;
 
-/// Evaluate one tape; returns the number of steps executed.
-pub fn evaluate_subleq4(tape: &mut [u8; TAPE_LEN], step_budget: usize) -> usize {
-    let mut pos: i32 = 0;
-    let mut i = 0usize;
-    while i < step_budget {
-        let sa = ((pos + tape[pos as usize] as i32).rem_euclid(TAPE_LEN as i32)) as usize;
-        let sb = ((pos + tape[pos as usize + 1] as i32).rem_euclid(TAPE_LEN as i32)) as usize;
-        let sc = ((pos + tape[pos as usize + 2] as i32).rem_euclid(TAPE_LEN as i32)) as usize;
-        tape[sa] = tape[sb].wrapping_sub(tape[sc]);
-        if tape[sa] & 0x80 != 0 || tape[sa] == 0 {
-            pos += tape[pos as usize + 3] as i8 as i32;
+/// Three bytes: `*a -= *b`, then maybe go to `c`.
+pub fn absolute<T: Tracer>(tape: &mut [u8; TAPE], budget: u32, tracer: &mut T) -> u32 {
+    let mut pc = 0;
+    for step in 1..=budget {
+        let [a, b] = [0, 1].map(|i| tape[pc + i] as usize % TAPE);
+        tape[a] = tape[a].wrapping_sub(tape[b]);
+        tracer.edit(a, tape[a]);
+        pc = if tape[a] as i8 <= 0 {
+            tape[pc + 2] as usize
         } else {
-            pos += 4;
+            pc + 3
+        };
+        if pc + 3 > TAPE {
+            return step;
         }
-        if pos + 4 > TAPE_LEN as i32 || pos < 0 {
-            i += 1;
-            break;
-        }
-        i += 1;
     }
-    i
+    budget
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zero_tape_loops_until_budget() {
-        // All-zero tape: result is zero -> jump by tape[3]=0 -> pos never
-        // leaves 0; must consume exactly the budget and terminate.
-        let mut tape = [0u8; TAPE_LEN];
-        let n = evaluate_subleq4(&mut tape, 1000);
-        assert_eq!(n, 1000);
-        assert!(tape.iter().all(|&b| b == 0));
-    }
-
-    #[test]
-    fn halts_on_advance_off_tape() {
-        // Instruction that advances past the end terminates quickly.
-        let mut tape = [0u8; TAPE_LEN];
-        tape[0] = 0; // a=0
-        tape[1] = 0;
-        tape[2] = 0;
-        tape[3] = 100; // positive jump -> pos=100, 100+4<=128 continues...
-        // use a big jump to leave the tape:
-        tape[3] = 127i8 as u8; // +127 -> pos+4 > 128 -> halt
-        let n = evaluate_subleq4(&mut tape, 10000);
-        assert!(n < 100);
-    }
-
-    #[test]
-    fn copy_half_tape() {
-        // Two programs separated by a null-ish barrier: a known self-copy
-        // loop is hard to hand-write; instead check deterministic halt and
-        // that the interpreter never panics on random-ish input.
-        let mut tape = [0u8; TAPE_LEN];
-        for i in 0..TAPE_LEN {
-            tape[i] = (i as u8).wrapping_mul(7);
+/// RSUBLEQ4, four bytes: `*a = *b - *c`, then maybe jump by `d`. Everything counts
+/// from the instruction itself, which makes replicators shorter.
+pub fn relative<T: Tracer>(tape: &mut [u8; TAPE], budget: u32, tracer: &mut T) -> u32 {
+    let mut pc = 0i32;
+    for step in 1..=budget {
+        let here = pc as usize;
+        let [a, b, c] = [0, 1, 2].map(|i| (here + tape[here + i] as usize) % TAPE);
+        tape[a] = tape[b].wrapping_sub(tape[c]);
+        tracer.edit(a, tape[a]);
+        pc += if tape[a] as i8 <= 0 {
+            tape[here + 3] as i8 as i32
+        } else {
+            4
+        };
+        if pc < 0 || pc + 4 > TAPE as i32 {
+            return step;
         }
-        let n = evaluate_subleq4(&mut tape, 4096);
-        assert!(n <= 4096);
     }
+    budget
 }
+
+/// A program that copies itself, from section 3.2 of the paper.
+pub const RELATIVE_REPLICATOR: [i8; 25] = [
+    9, 16, 20, 4, 4, 5, 19, 4, 0, 0, 12, 4, -3, -3, 9, 4, -8, 8, -7, -12, 0, -1, -1, -64, -73,
+];
+
+/// The same for plain SUBLEQ. The paper mentions one of 60 bytes, but doesn't show it.
+///
+/// One address byte points at the source and three at the target. Every round clears
+/// the target, brings the source over by way of a spare byte, and moves all four
+/// on. At the end the target's address reads as negative, which ends the run.
+#[rustfmt::skip]
+pub const ABSOLUTE_REPLICATOR: [i8; 45] = [
+    25, 25, 3, // source = 0
+    21, 21, 6, 21, 38, 9, // the three targets = 64
+    22, 22, 12, 22, 38, 15, //
+    27, 27, 18, 27, 38, 21, //
+    64, 64, 24, // clear the target
+    35, 0, 27, // spare = -source
+    64, 35, 30, // target -= spare
+    21, 41, 126, // move on, or stop
+    22, 41, 0, // these three never jump, so their last bytes are free to hold
+    27, 41, -64, // the spare, the -64 that sets the targets
+    25, 41, -1, // and the -1 that moves things on
+    35, 35, 21, // clear the spare and go around
+];

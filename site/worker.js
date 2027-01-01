@@ -1,9 +1,16 @@
 // Grows the universe off the main thread, so the page stays smooth however slow
 // an epoch gets.
-import init, { Universe } from './pkg/eigenlife_wasm.js';
+import init, { Universe, alphabet, languages } from './pkg/eigenlife_wasm.js';
 
 const SLICE = 12; // ms of work before looking at messages again
-const ready = init();
+const ready = init().then(() => {
+  const list = languages().split('\n').map((line) => {
+    const [name, title, about] = line.split('\t');
+    return { name, title, about, alphabet: alphabet(name) };
+  });
+  postMessage({ type: 'languages', list });
+});
+ready.catch(fail);
 const turn = new MessageChannel();
 
 let universe = null;
@@ -12,8 +19,8 @@ let epoch = 0;
 let running = false;
 let pace = 0; // epochs per second, 0 for as fast as possible
 let due = 0;
-let spot = null; // the program being watched, or null for the most common one
-let lineages = null;
+let spot = null; // the program being watched, or null for the most typical one
+let families = null;
 let shown = true; // the page has drawn the last frame
 let nextFrame = 0;
 let nextCount = 0;
@@ -69,18 +76,18 @@ function frame(force = false) {
   if (!force && (!shown || now < nextFrame)) return;
   let soup = null;
   if (force || now >= nextCount) {
-    const packed = universe.lineages();
+    const packed = universe.families();
     soup = universe.soup();
     const end = packed.length - 4;
-    const common = new DataView(packed.buffer, packed.byteOffset + end).getUint32(0, true);
-    const index = spot ?? common;
-    lineages = {
+    const typical = new DataView(packed.buffer, packed.byteOffset + end).getUint32(0, true);
+    const index = spot ?? typical;
+    families = {
       kin: packed.slice(0, end),
       focus: {
         index,
         chosen: spot !== null,
         program: soup.slice(index * 64, index * 64 + 64),
-        copies: universe.copies(index),
+        relatives: universe.relatives(index),
         replicates: universe.replicates(index),
       },
     };
@@ -90,9 +97,9 @@ function frame(force = false) {
     nextCount = now + Math.max(200, 6 * (performance.now() - now));
   }
   soup ??= universe.soup();
-  const kin = lineages.kin.slice();
+  const kin = families.kin.slice();
   postMessage(
-    { type: 'frame', id: settings.id, epoch, soup, kin, focus: lineages.focus, speed: running ? speed.value : 0 },
+    { type: 'frame', id: settings.id, epoch, soup, kin, focus: families.focus, speed: running ? speed.value : 0 },
     [soup.buffer, kin.buffer],
   );
   shown = false;
@@ -103,8 +110,9 @@ const handle = {
   start(next) {
     settings = next;
     universe?.free();
-    const { grid, width, height, programs, seed, mutation } = settings;
-    universe = grid ? Universe.grid(width, height, seed, mutation) : Universe.mixed(programs, seed, mutation);
+    universe = null;
+    const { language, grid, width, height, programs, seed, mutation } = settings;
+    universe = new Universe(language, grid ? width : programs, grid ? height : 0, seed, mutation);
     epoch = 0;
     spot = null;
     speed = { since: performance.now(), epochs: 0, value: 0 };
@@ -148,6 +156,7 @@ function fail(error) {
 onmessage = async ({ data }) => {
   try {
     await ready;
+    if (!universe && data.type !== 'start') return; // nothing to talk about yet
     handle[data.type](data);
     schedule();
   } catch (error) {

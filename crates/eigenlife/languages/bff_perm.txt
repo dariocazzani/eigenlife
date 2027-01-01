@@ -1,0 +1,15 @@
+title BFF, shuffled bytes
+about Free heads, with the instructions on bytes 1 to 10.
+heads tape
+< 1
+> 2
+{ 3
+} 4
++ 5
+- 6
+. 7
+, 8
+[ 9
+] 10
+# 128 is 0 on a tape of 128 bytes, and not a zero byte.
+replicator 128 64 [.>}]

@@ -1,28 +1,22 @@
 //! Drawing helpers.
 
 use eframe::egui;
-use eigenlife::lang::{op as bff_op, Op};
+use eigenlife::{Language, Role};
 
 pub const LIFE: egui::Color32 = egui::Color32::from_rgb(96, 205, 120);
 pub const PRELIFE: egui::Color32 = egui::Color32::from_rgb(122, 156, 196);
 pub const MUTED: egui::Color32 = egui::Color32::from_rgb(140, 140, 140);
 
-/// Byte → RGB table, mirroring cubff `InitByteColors` (this is data color,
-/// not chrome: loops green, +-/., purple, <>{} pink, null red, data gray).
+/// The original's colours: loops green, edits purple, moves pink, zero red, data grey.
 pub fn byte_colors() -> Vec<egui::Color32> {
+    let language = Language::default();
     (0..=u8::MAX)
-        .map(|b| {
-            let (r, g, bl) = match bff_op(b) {
-                Op::LoopStart | Op::LoopEnd => (0, 192, 0),
-                Op::Plus | Op::Minus | Op::Copy01 | Op::Copy10 => (200, 0, 200),
-                Op::Dec0 | Op::Dec1 | Op::Inc0 | Op::Inc1 => (200, 128, 220),
-                Op::Null => (255, 0, 0),
-                _ => {
-                    let v = 192 + (b as u16 / 4) as u8;
-                    (v, v, v)
-                }
-            };
-            egui::Color32::from_rgb(r, g, bl)
+        .map(|b| match language.role(b) {
+            Role::Jump => egui::Color32::from_rgb(0, 192, 0),
+            Role::Copy | Role::Math => egui::Color32::from_rgb(200, 0, 200),
+            Role::Move => egui::Color32::from_rgb(200, 128, 220),
+            Role::Zero => egui::Color32::from_rgb(255, 0, 0),
+            Role::Data | Role::Address => egui::Color32::from_gray(192 + b / 4),
         })
         .collect()
 }
@@ -183,5 +177,3 @@ pub fn dominant_tape(soup: &[u8]) -> ([u8; 64], usize) {
     }
     (tapes[&best_key], best_n)
 }
-
-pub use eigenlife::text::bff_view;
