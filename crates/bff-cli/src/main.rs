@@ -30,7 +30,7 @@ enum Cmd {
         #[arg(long, default_value_t = 8192)]
         steps: usize,
     },
-    /// Run many independent soups and estimate the state-transition rate.
+    /// Run many independent soups and count how many come alive, and how many last.
     Sweep(SweepArgs),
     /// Run the §2.2 spatial (toroidal, radius-2 neighbourhood) soup.
     Spatial(SpatialArgs),
@@ -55,7 +55,7 @@ struct RunArgs {
     /// Write metrics as JSONL to this file ('-' = stdout).
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Maintain tracer tokens (unique-token transition detector).
+    /// Maintain tracer tokens, to count distinct lineages.
     #[arg(long)]
     trace: bool,
     /// Substrate: bff (default) or subleq.
@@ -335,68 +335,47 @@ fn sweep(a: SweepArgs) {
     } else {
         Box::new(fs::File::create(&a.out).expect("create sweep out"))
     };
-    writeln!(
-        sink,
-        "seed,transition_epoch,final_epoch,final_higher_entropy,final_unique_tokens,final_zero_frac"
-    )
-    .ok();
+    writeln!(sink, "seed,takeover_epoch,final_epoch,final_higher_entropy,final_zero_frac").ok();
 
-    let mut transitions = 0usize;
+    let (mut born, mut lasted) = (0usize, 0usize);
     for seed in 0..a.runs {
         let cfg = Config {
             num_programs: a.num,
             seed: seed as u64,
             mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
             step_budget: lang::STEP_BUDGET,
-            trace: true,
+            trace: false,
             backend: backend(a.backend.as_str()),
         };
         let mut sim = Soup::new(cfg);
-        // Heuristic transition detector: unique-token count collapses below
-        // half of its first measurement (the paper's Fig. 1 signature).
-        let mut baseline: Option<usize> = None;
-        let mut transition: Option<u64> = None;
+        let mut takeover: Option<u64> = None;
         let mut last = metrics::Metrics::default();
-        let mut epoch = 0u64;
-        while epoch < a.epochs {
-            sim.epoch(epoch);
-            epoch += 1;
-            if epoch % a.interval == 0 {
-                let m = metrics::compute(&sim.soup, sim.tokens.as_deref(), epoch, sim.total_ops);
-                if let Some(u) = m.unique_tokens {
-                    match baseline {
-                        None => baseline = Some(u),
-                        Some(b) if transition.is_none() && u * 2 < b => {
-                            transition = Some(epoch);
-                        }
-                        _ => {}
-                    }
+        for epoch in 1..=a.epochs {
+            sim.epoch(epoch - 1);
+            if epoch % a.interval == 0 || epoch == a.epochs {
+                last = metrics::compute(&sim.soup, None, epoch, sim.total_ops);
+                if takeover.is_none() && last.alive() {
+                    takeover = Some(epoch);
                 }
-                last = m;
             }
         }
-        // Life = the transition PERSISTS to the end of the run
-        // (final complexity > 1 bit/byte). Transient cascades that recover
-        // are pre-life; counting them was a known false positive.
-        if last.higher_entropy > 1.0 {
-            transitions += 1;
-        }
+        born += takeover.is_some() as usize;
+        lasted += last.alive() as usize;
         writeln!(
             sink,
-            "{seed},{},{},{:.4},{:?},{:.4}",
-            transition.map(|t| t.to_string()).unwrap_or_default(),
-            epoch,
+            "{seed},{},{},{:.4},{:.4}",
+            takeover.map(|t| t.to_string()).unwrap_or_default(),
+            last.epoch,
             last.higher_entropy,
-            last.unique_tokens,
             last.zero_frac
         )
         .ok();
-        eprintln!("seed {seed}: transition @ {transition:?}");
+        let fate = match (takeover, last.alive()) {
+            (None, _) => "never came alive".to_string(),
+            (Some(t), true) => format!("came alive by epoch {t}"),
+            (Some(t), false) => format!("came alive by epoch {t}, not alive at the end"),
+        };
+        eprintln!("seed {seed}: {fate}");
     }
-    eprintln!(
-        "sustained transition rate: {}/{} = {:.1}%",
-        transitions,
-        a.runs,
-        100.0 * transitions as f64 / a.runs as f64
-    );
+    eprintln!("came alive: {born}/{}, still alive at the end: {lasted}/{}", a.runs, a.runs);
 }
