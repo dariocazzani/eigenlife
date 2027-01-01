@@ -5,7 +5,6 @@
 //! and the dominant genome on the right, and the full soup filling the
 //! center. One accent color — green — means "life".
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -13,7 +12,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_plot::{Line, Plot};
 
-use bff_core::lang::{op as bff_op, Op, STEP_BUDGET};
+use bff_core::lang::STEP_BUDGET;
+use bff_core::metrics::ALIVE;
 use bff_render::{byte_colors, dominant_tape, glyph, render_family, render_grid, LIFE, MUTED, PRELIFE};
 use bff_core::soup::{self, Config, Soup};
 use bff_core::spatial::{SpatialConfig, SpatialSoup};
@@ -231,14 +231,9 @@ fn load_replay(jsonl: &str, snap_dir: &str) -> Result<Replay, String> {
 
 // ---------------------------------------------------------------- story
 
-/// The emergence moment: first sample where complexity jumps sharply.
+/// The first sampled epoch at which the soup is alive.
 fn detect_transition(he: &[[f64; 2]]) -> Option<f64> {
-    for w in he.windows(2) {
-        if w[1][1] > 1.0 && w[1][1] - w[0][1] > 0.3 {
-            return Some(w[1][0]);
-        }
-    }
-    None
+    he.iter().find(|p| p[1] >= ALIVE).map(|p| p[0])
 }
 
 /// Most frequent 64-byte tape and how many tapes share it.
@@ -824,7 +819,7 @@ impl eframe::App for App {
 
         if !he.is_empty() {
             self.transition = detect_transition(&he).or(self.transition);
-            self.alive = he.last().map_or(false, |w| w[1] > 1.0);
+            self.alive = he.last().is_some_and(|w| w[1] >= ALIVE);
         }
 
         // Charts along the bottom: one row, four equal-width plots, fixed

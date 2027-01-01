@@ -1,12 +1,16 @@
 //! Soup complexity metrics, matching the paper:
 //! - Shannon entropy `h0` over soup bytes,
-//! - Brotli (quality 2, window 24) compressed size of the whole soup —
-//!   bitwise identical to the C encoder at quality ≤ 9,
+//! - Brotli (quality 2, window 24) compressed size of the whole soup. The
+//!   pure-Rust encoder lands within about 0.1% of the original's C encoder,
 //! - "high-order entropy" = `h0 - brotli_bits_per_byte`,
-//! - unique tracer-token count (state-transition detector),
+//! - unique tracer-token count,
 //! - most/least frequent bytes.
 
 use rayon::prelude::*;
+
+/// The paper counts a soup as alive once its high-order entropy reaches this.
+/// Unique tokens can't tell: they also halve in soups that never come alive.
+pub const ALIVE: f64 = 1.0;
 
 /// One epoch's worth of soup metrics.
 #[derive(Clone, Debug, Default)]
@@ -26,8 +30,14 @@ pub struct Metrics {
     pub ops: u64,
 }
 
+impl Metrics {
+    pub fn alive(&self) -> bool {
+        self.higher_entropy >= ALIVE
+    }
+}
+
 /// Compressed size of `data` with brotli quality 2 / lgwin 24,
-/// exactly like cubff's `BrotliEncoderCompress(2, 24, GENERIC, ...)`.
+/// the settings cubff passes to `BrotliEncoderCompress`.
 pub fn brotli_size(data: &[u8]) -> usize {
     use std::io::Write;
     let mut out: Vec<u8> = Vec::new();
