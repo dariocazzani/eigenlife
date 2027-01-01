@@ -1,6 +1,7 @@
-//! bff-core: a faithful Rust reimplementation of the "Computational Life"
-//! (arXiv 2406.19108) BFF substrate, aligned bit-for-bit with the official
-//! C++/CUDA reference `paradigms-of-intelligence/cubff`.
+//! Eigenlife grows self-replicating programs from random bytes.
+//!
+//! Mixed soups match the original "Computational Life" code (arXiv 2406.19108,
+//! `paradigms-of-intelligence/cubff`) byte for byte; `tests/reference.rs` checks it.
 
 pub mod lang;
 pub mod metrics;

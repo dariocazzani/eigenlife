@@ -10,7 +10,7 @@
 //! FNV-1a hash of the soup in `<dir>/0000000064.dat`, after its 24-byte header.
 //! That file holds the soup after 65 epochs.
 
-use bff_core::soup::{Backend, Config, Soup};
+use eigenlife::soup::{Backend, Config, Soup};
 
 /// Copies itself, mirrored, onto its partner.
 const REPLICATOR: &[u8; 64] = b"[{.>]++++++++++++++++++++++++++++++++++++++++++++++++++++++]>.{[";

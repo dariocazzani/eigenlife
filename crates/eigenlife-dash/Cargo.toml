@@ -1,15 +1,15 @@
 [package]
-name = "bff-dash"
+name = "eigenlife-dash"
 description = "Live dashboard for watching self-replicators arise in the BFF soup"
 edition.workspace = true
 version.workspace = true
 
 [[bin]]
-name = "bff-dash"
+name = "eigenlife-dash"
 path = "src/main.rs"
 
 [dependencies]
-bff-core = { path = "../bff-core" }
-bff-render = { path = "../bff-render" }
+eigenlife = { path = "../eigenlife" }
+eigenlife-render = { path = "../eigenlife-render" }
 eframe = "0.31"
 egui_plot = "0.31"

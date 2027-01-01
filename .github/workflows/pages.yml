@@ -21,14 +21,14 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      - run: cargo build -p bff-web --release --target wasm32-unknown-unknown
+      - run: cargo build -p eigenlife-web --release --target wasm32-unknown-unknown
       - name: install wasm-bindgen (pinned, prebuilt)
         run: |
           curl -fsSL -o wg.tar.gz \
             https://github.com/rustwasm/wasm-bindgen/releases/download/0.2.130/wasm-bindgen-0.2.130-x86_64-unknown-linux-musl.tar.gz
           tar xzf wg.tar.gz
           sudo cp wasm-bindgen-0.2.130-x86_64-unknown-linux-musl/wasm-bindgen /usr/local/bin/
-      - run: wasm-bindgen target/wasm32-unknown-unknown/release/bff-web.wasm --target web --out-dir site
+      - run: wasm-bindgen target/wasm32-unknown-unknown/release/eigenlife-web.wasm --target web --out-dir site
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

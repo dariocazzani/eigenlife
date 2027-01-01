@@ -2,7 +2,7 @@
 //! Extracted so the two front-ends cannot diverge (a hand-copy once dropped
 //! the bounds check and trapped on wasm).
 
-use bff_core::lang::{op as bff_op, Op};
+use eigenlife::lang::{op as bff_op, Op};
 
 pub const LIFE: egui::Color32 = egui::Color32::from_rgb(96, 205, 120);
 pub const PRELIFE: egui::Color32 = egui::Color32::from_rgb(122, 156, 196);
@@ -185,4 +185,4 @@ pub fn dominant_tape(soup: &[u8]) -> ([u8; 64], usize) {
     (tapes[&best_key], best_n)
 }
 
-pub use bff_core::text::{base64, bff_view};
+pub use eigenlife::text::{base64, bff_view};

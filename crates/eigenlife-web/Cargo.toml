@@ -1,11 +1,11 @@
 [package]
-name = "bff-web"
+name = "eigenlife-web"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-bff-core = { path = "../bff-core" }
-bff-render = { path = "../bff-render" }
+eigenlife = { path = "../eigenlife" }
+eigenlife-render = { path = "../eigenlife-render" }
 egui = "0.31"
 eframe = "0.31"
 egui_plot = "0.31"

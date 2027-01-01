@@ -1,4 +1,4 @@
-//! bff-dash: watch computational life arise.
+//! eigenlife-dash: watch life arise in a soup of programs.
 //!
 //! Design: the soup is the artifact; the chrome recedes. A dark, quiet
 //! toolbar on top, vital-sign charts along the bottom, a zoomed close-up
@@ -12,14 +12,14 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_plot::{Line, Plot};
 
-use bff_core::lang::STEP_BUDGET;
-use bff_core::metrics::ALIVE;
-use bff_render::{
+use eigenlife::lang::STEP_BUDGET;
+use eigenlife::metrics::ALIVE;
+use eigenlife_render::{
     byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
     MUTED, PRELIFE,
 };
-use bff_core::soup::{self, Config, Soup};
-use bff_core::spatial::{SpatialConfig, SpatialSoup};
+use eigenlife::soup::{self, Config, Soup};
+use eigenlife::spatial::{SpatialConfig, SpatialSoup};
 
 // ---------------------------------------------------------------- worker
 
@@ -92,7 +92,7 @@ fn spawn_run(
                     sim.epoch(epoch);
                     epoch += 1;
                     if epoch % interval == 0 {
-                        let m = bff_core::metrics::compute(
+                        let m = eigenlife::metrics::compute(
                             &sim.soup,
                             sim.tokens.as_deref(),
                             epoch,
@@ -132,7 +132,7 @@ fn spawn_run(
                     sim.epoch(epoch);
                     epoch += 1;
                     if epoch % interval == 0 {
-                        let m = bff_core::metrics::compute(
+                        let m = eigenlife::metrics::compute(
                             &sim.soup,
                             sim.tokens.as_deref(),
                             epoch,
@@ -242,11 +242,11 @@ fn detect_transition(he: &[[f64; 2]]) -> Option<f64> {
 // ---------------------------------------------------------------- app
 
 /// Repo root, derived from the executable's location
-/// (<root>/target/release/bff-dash), so relative data paths work no matter
+/// (<root>/target/release/eigenlife-dash), so relative data paths work no matter
 /// where the app is launched from.
 fn repo_root() -> std::path::PathBuf {
     if let Ok(exe) = std::env::current_exe() {
-        // <root>/target/<profile>/bff-dash  ->  <root>
+        // <root>/target/<profile>/eigenlife-dash  ->  <root>
         if let Some(root) = exe.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
             return root.to_path_buf();
         }
@@ -316,7 +316,7 @@ impl App {
             rendered_family: false,
             num: 32_768,
             seed: 0,
-            mut_rate: bff_core::soup::DEFAULT_MUTATION_PROB,
+            mut_rate: eigenlife::soup::DEFAULT_MUTATION_PROB,
             trace: true,
             handle: None,
             paused: false,
@@ -342,7 +342,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new("Computational Life")
+                    egui::RichText::new("Eigenlife")
                         .strong()
                         .size(17.0),
                 );
@@ -894,7 +894,7 @@ impl eframe::App for App {
                                 );
                             }
                         });
-                        if let Some(s) = bff_render::bff_view(&tape) {
+                        if let Some(s) = eigenlife_render::bff_view(&tape) {
                             ui.label(
                                 egui::RichText::new(s).monospace().size(13.0).color(LIFE),
                             );
@@ -941,7 +941,7 @@ impl eframe::App for App {
                     ui.vertical_centered(|ui| {
                         ui.add_space(60.0);
                         ui.label(
-                            egui::RichText::new("Computational Life")
+                            egui::RichText::new("Eigenlife")
                                 .strong()
                                 .size(28.0),
                         );
@@ -1012,11 +1012,11 @@ fn main() -> Result<(), eframe::Error> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1500.0, 1000.0])
-            .with_title("Computational Life"),
+            .with_title("Eigenlife"),
         ..Default::default()
     };
     eframe::run_native(
-        "bff-dash",
+        "eigenlife-dash",
         options,
         Box::new(|cc| Ok(Box::new(App::new(cc)))),
     )
