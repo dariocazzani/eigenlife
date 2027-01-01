@@ -1,34 +1,120 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Eigenlife</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'%3E%3Crect width='8' height='8' fill='%23121418'/%3E%3Crect x='1' y='1' width='3' height='3' fill='%2360cd78'/%3E%3Crect x='4' y='4' width='3' height='3' fill='%2360cd78'/%3E%3C/svg%3E">
-<style>
-  html, body { margin: 0; height: 100%; background: #121418; }
-  canvas { width: 100vw; height: 100vh; display: block; }
-</style>
+<meta name="description" content="Grow self-replicating programs from random bytes, in your browser.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
 </head>
 <body>
-<canvas id="canvas"></canvas>
-<script>
-  // Surface any startup trap on the page itself.
-  const show = (what, err) => {
-    document.body.innerHTML = '<pre style="color:#ff6666;padding:24px;white-space:pre-wrap;font:13px monospace">'
-      + what + ': ' + ((err && (err.stack || err.message)) || err) + '</pre>';
-  };
-  window.addEventListener('error', e => {
-    // egui resizes the canvas inside a ResizeObserver callback; browsers
-    // report that loop as an "error". Harmless — don't surface it.
-    const msg = String((e.error && e.error.stack) || e.message || '');
-    if (msg.includes('ResizeObserver')) return;
-    show('PAGE ERROR', e.error || e.message);
-  });
-  window.addEventListener('unhandledrejection', e => show('PROMISE ERROR', e.reason));
-</script>
-<script type="module">
-  import init from './eigenlife-web.js';
-  init().catch(err => show('WASM ERROR', err));
-</script>
+<header>
+  <h1><svg class="logo" viewBox="0 0 54 10" aria-hidden="true"><rect class="loop" width="10" height="10"/><rect class="move" x="11" width="10" height="10"/><rect class="copy" x="22" width="10" height="10"/><rect class="move" x="33" width="10" height="10"/><rect class="loop" x="44" width="10" height="10"/></svg>Eigenlife</h1>
+  <p id="state" aria-live="polite"></p>
+  <nav>
+    <button id="share" class="plain">Copy link</button>
+    <button id="theme" class="plain"></button>
+    <button id="about" class="plain">What is this?</button>
+  </nav>
+</header>
+
+<main>
+  <section class="stage" aria-label="The soup">
+    <div id="frame">
+      <canvas id="soup" tabindex="0" role="img" aria-label="Every program in the soup, as tiles of 8 by 8 dots. Arrow keys move, plus and minus zoom, 0 fits."></canvas>
+      <canvas id="glyphs" aria-hidden="true"></canvas>
+    </div>
+    <div class="float top">
+      <div class="pick" role="radiogroup" aria-label="Color by">
+        <label><input type="radio" name="paint" value="bytes" checked><span>Code</span></label>
+        <label><input type="radio" name="paint" value="lineages"><span>Lineages</span></label>
+      </div>
+    </div>
+    <div class="float scale" aria-hidden="true"><i></i><span></span></div>
+    <div class="float zoom">
+      <button id="out" aria-label="Zoom out">−</button>
+      <button id="fit">Fit</button>
+      <button id="in" aria-label="Zoom in">+</button>
+    </div>
+  </section>
+
+  <section class="track" aria-label="Time">
+    <div class="drive">
+      <button id="play" class="round" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause" d="M8 5.5v13M16 5.5v13"/><path class="go" d="M8 4.8v14.4L19 12Z"/></svg></button>
+      <button id="step" class="plain">Step</button>
+      <button id="again" class="plain">Restart</button>
+      <div class="count"><b id="epoch">0</b><span id="speed">epoch</span></div>
+      <div class="pick" role="radiogroup" aria-label="Pace">
+        <label><input type="radio" name="pace" value="6"><span>Slow</span></label>
+        <label><input type="radio" name="pace" value="30"><span>Steady</span></label>
+        <label><input type="radio" name="pace" value="0" checked><span>Full</span></label>
+      </div>
+    </div>
+    <div class="plot">
+      <h2>Complexity</h2>
+      <div id="chart"></div>
+    </div>
+  </section>
+
+  <aside>
+    <section>
+      <h2>Universe</h2>
+      <div class="field">
+        <span id="world-name">World</span>
+        <div class="pick" role="radiogroup" aria-labelledby="world-name">
+          <label><input type="radio" name="world" value="grid" checked><span>Grid</span></label>
+          <label><input type="radio" name="world" value="mixed"><span>Mixed</span></label>
+        </div>
+      </div>
+      <p id="world-note" class="hint"></p>
+      <div class="field"><label for="size">Programs</label><select id="size"></select></div>
+      <div class="field"><label for="mutation">Mutation</label><span class="slide"><input id="mutation" type="range" min="0" max="7" step="1"><output for="mutation" id="mutation-value"></output></span></div>
+      <div class="field"><label for="seed">Seed</label><span class="seed"><input id="seed" type="number" min="0" max="4294967295" step="1" inputmode="numeric"><button id="roll">New</button></span></div>
+    </section>
+
+    <section class="act">
+      <button id="plant">Plant a replicator</button>
+      <p class="hint">Life can take thousands of epochs to appear by itself. This scatters 16 copies of a program that copies itself.</p>
+    </section>
+
+    <section class="specimen">
+      <div class="title"><h2 id="focus-name">Most common program</h2><button id="unpick" class="plain" hidden>Clear</button></div>
+      <div class="facts">
+        <canvas id="tile" width="0" height="0" role="img" aria-label="The program's 64 bytes"></canvas>
+        <dl>
+          <div><dt>Run the same code</dt><dd id="copies"></dd></div>
+          <div><dt>Share of the soup</dt><dd id="portion"></dd></div>
+          <div><dt>Copies itself</dt><dd id="replicates"></dd></div>
+        </dl>
+      </div>
+      <p id="code"></p>
+    </section>
+
+    <section>
+      <h2>Key</h2>
+      <ul id="key">
+        <li><i class="copy"></i><b>. ,</b><span>Copy a byte</span></li>
+        <li><i class="loop"></i><b>[ ]</b><span>Loop</span></li>
+        <li><i class="move"></i><b>&lt; &gt; { }</b><span>Move the heads</span></li>
+        <li><i class="math"></i><b>+ -</b><span>Change a byte</span></li>
+        <li><i class="zero"></i><b>0</b><span>Empty</span></li>
+        <li><i class="data"></i><b></b><span>Data, does nothing</span></li>
+      </ul>
+    </section>
+  </aside>
+</main>
+
+<dialog id="story" aria-labelledby="story-name">
+  <h2 id="story-name">Life from random bytes</h2>
+  <p>Every tile is a program of 64 random bytes. Each epoch the programs pair up, and each pair runs as one piece of code that can rewrite both halves. Nobody keeps score and nothing is rewarded.</p>
+  <p>For a long time nothing much happens. Then, in some soups, a program turns up that copies itself over its partner. Its copies do the same, and they take over. Complexity, the line at the bottom, jumps when that happens.</p>
+  <p>Drag to move, scroll to zoom, and click a program to read it. Zoom in far enough and the dots become characters.</p>
+  <p class="links"><a href="https://arxiv.org/abs/2406.19108">The paper this reproduces</a><a href="https://github.com/dariocazzani/eigenlife">Source code</a></p>
+  <form method="dialog"><button class="solid" autofocus>Close</button></form>
+</dialog>
+<p id="trouble" role="alert" hidden></p>
 </body>
 </html>

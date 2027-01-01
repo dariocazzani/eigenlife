@@ -1101,30 +1101,14 @@ dependencies = [
  "eframe",
  "egui_plot",
  "eigenlife",
- "eigenlife-render",
 ]
 
 [[package]]
-name = "eigenlife-render"
+name = "eigenlife-wasm"
 version = "0.1.0"
 dependencies = [
- "egui",
  "eigenlife",
-]
-
-[[package]]
-name = "eigenlife-web"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui",
- "egui_plot",
- "eigenlife",
- "eigenlife-render",
  "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "web-time",
 ]
 
 [[package]]

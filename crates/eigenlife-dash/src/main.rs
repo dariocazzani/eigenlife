@@ -5,6 +5,8 @@
 //! and the dominant genome on the right, and the full soup filling the
 //! center. One accent color — green — means "life".
 
+mod render;
+
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -14,7 +16,7 @@ use egui_plot::{Line, Plot};
 
 use eigenlife::lang::STEP_BUDGET;
 use eigenlife::metrics::ALIVE;
-use eigenlife_render::{
+use render::{
     byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
     MUTED, PRELIFE,
 };
@@ -888,7 +890,7 @@ impl eframe::App for App {
                                 );
                             }
                         });
-                        if let Some(s) = eigenlife_render::bff_view(&tape) {
+                        if let Some(s) = render::bff_view(&tape) {
                             ui.label(
                                 egui::RichText::new(s).monospace().size(13.0).color(LIFE),
                             );
