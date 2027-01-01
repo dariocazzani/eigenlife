@@ -11,3 +11,4 @@ path = "src/main.rs"
 [dependencies]
 bff-core = { path = "../bff-core" }
 clap = { version = "4", features = ["derive"] }
+rayon = "1"
