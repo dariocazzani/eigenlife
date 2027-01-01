@@ -50,21 +50,23 @@ pub const RELATIVE_REPLICATOR: [i8; 25] = [
 
 /// The same for plain SUBLEQ. The paper mentions one of 60 bytes, but doesn't show it.
 ///
-/// One address byte points at the source and three at the target. Every round clears
-/// the target, brings the source over by way of a spare byte, and moves all four
-/// on. At the end the target's address reads as negative, which ends the run.
+/// One address byte points at the source and two at the target. A target can't be set
+/// at once, only subtracted from, so every round subtracts the difference. The write
+/// pointer counts up from -64, which is the same address as 64, but as a negative
+/// number it always jumps: moving it on also closes the loop. The read pointer starts
+/// at 64, and turns negative after 127. That ends the run.
 #[rustfmt::skip]
-pub const ABSOLUTE_REPLICATOR: [i8; 45] = [
-    25, 25, 3, // source = 0
-    21, 21, 6, 21, 38, 9, // the three targets = 64
-    22, 22, 12, 22, 38, 15, //
-    27, 27, 18, 27, 38, 21, //
-    64, 64, 24, // clear the target
-    35, 0, 27, // spare = -source
-    64, 35, 30, // target -= spare
-    21, 41, 126, // move on, or stop
-    22, 41, 0, // these three never jump, so their last bytes are free to hold
-    27, 41, -64, // the spare, the -64 that sets the targets
-    25, 41, -1, // and the -1 that moves things on
-    35, 35, 21, // clear the spare and go around
+pub const ABSOLUTE_REPLICATOR: [i8; 43] = [
+    16, 16, 3, // source = 0
+    19, 19, 6, 19, 8, -64, // read pointer = 64; it never jumps here, so -64 can sit here
+    24, 24, 12, 24, 19, 15, // write pointer = -64
+    38, 0, 18, // a = -source
+    42, 64, 21, // b = -target
+    38, 42, 24, // a = target - source
+    -64, 38, 27, // target -= a
+    38, 38, 30, 42, 42, 33, // a = b = 0
+    19, 35, -1, // move on, or jump off the tape, which ends the run
+    16, 35, 0, // move on; the last byte is a
+    24, 35, 15, // move on and go around
+    0, // b
 ];
