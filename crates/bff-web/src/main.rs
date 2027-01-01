@@ -5,15 +5,20 @@
 //! four vital-sign charts — minus Replay (no filesystem in a browser).
 //! All rendering comes from `bff-render` so the two front-ends cannot drift.
 
+use std::time::Duration;
+
 use bff_core::lang::STEP_BUDGET;
 use bff_core::metrics;
 use bff_core::soup::{self, Config, Soup};
 use bff_core::spatial::{SpatialConfig, SpatialSoup};
 use bff_render::{
-    byte_colors, dominant_tape, glyph, render_family, render_grid, LIFE, MUTED, PRELIFE,
+    byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
+    MUTED, PRELIFE,
 };
 
-const EPOCHS_PER_FRAME: u64 = 24;
+/// Time to spend growing the soup between redraws. A round costs about a hundred
+/// times more once life takes over, so a fixed number of rounds would freeze the page.
+const FRAME_BUDGET: Duration = Duration::from_millis(30);
 const NUM: usize = 16 * 1024;
 
 enum Sim {
@@ -48,8 +53,9 @@ impl Sim {
     }
 }
 
-struct App {
-    sim: Sim,
+/// Everything that defines a universe. Changing any of it starts a new one.
+#[derive(Clone, PartialEq)]
+struct Settings {
     spatial: bool,
     num: usize,
     grid_w: usize,
@@ -57,17 +63,52 @@ struct App {
     seed: u64,
     mut_rate: f64,
     trace: bool,
+}
+
+impl Settings {
+    fn columns(&self) -> usize {
+        if self.spatial { self.grid_w } else { columns(self.num) }
+    }
+
+    fn build(&self) -> Sim {
+        let mutation_prob = soup::mutation_prob_from_f64(self.mut_rate);
+        if self.spatial {
+            Sim::Spatial(SpatialSoup::new(SpatialConfig {
+                width: self.grid_w,
+                height: self.grid_h,
+                seed: self.seed,
+                mutation_prob,
+                step_budget: STEP_BUDGET,
+                trace: self.trace,
+                radius: 2,
+            }))
+        } else {
+            Sim::Bff(Soup::new(Config {
+                num_programs: self.num,
+                seed: self.seed,
+                mutation_prob,
+                step_budget: STEP_BUDGET,
+                trace: self.trace,
+                backend: Default::default(),
+            }))
+        }
+    }
+}
+
+struct App {
+    /// What the controls say.
+    settings: Settings,
+    /// What the running soup was built from.
+    active: Settings,
+    sim: Sim,
     color_family: bool,
     zoom: u32,
     running: bool,
     epoch: u64,
     help_open: bool,
     tex: Option<egui::TextureHandle>,
-    img_size: [usize; 2],
     tex_close: Option<egui::TextureHandle>,
-    close_size: [usize; 2],
     rendered_epoch: u64,
-    rendered_zoom: u32,
     rendered_family: bool,
     colors: Vec<egui::Color32>,
     he: Vec<[f64; 2]>,
@@ -80,8 +121,7 @@ struct App {
 
 impl App {
     fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        let mut a = Self {
-            sim: Sim::Bff(Soup::new(Config::default())),
+        let settings = Settings {
             spatial: false,
             num: NUM,
             grid_w: 240,
@@ -89,17 +129,19 @@ impl App {
             seed: 7,
             mut_rate: soup::DEFAULT_MUTATION_PROB,
             trace: true,
+        };
+        Self {
+            active: settings.clone(),
+            sim: settings.build(),
+            settings,
             color_family: false,
-            zoom: 3,
+            zoom: 1,
             running: false,
             epoch: 0,
             help_open: false,
             tex: None,
-            img_size: [0, 0],
             tex_close: None,
-            close_size: [0, 0],
             rendered_epoch: u64::MAX,
-            rendered_zoom: 0,
             rendered_family: false,
             colors: byte_colors(),
             he: Vec::new(),
@@ -108,35 +150,14 @@ impl App {
             h0: Vec::new(),
             transition: None,
             alive: false,
-        };
-        a.restart();
-        a
+        }
     }
 
     fn restart(&mut self) {
-        if self.spatial {
-            let cfg = SpatialConfig {
-                width: self.grid_w,
-                height: self.grid_h,
-                seed: self.seed,
-                mutation_prob: soup::mutation_prob_from_f64(self.mut_rate),
-                step_budget: STEP_BUDGET,
-                trace: self.trace,
-                radius: 2,
-            };
-            self.sim = Sim::Spatial(SpatialSoup::new(cfg));
-            self.num = self.grid_w * self.grid_h;
-        } else {
-            let cfg = Config {
-                num_programs: self.num,
-                seed: self.seed,
-                mutation_prob: soup::mutation_prob_from_f64(self.mut_rate),
-                step_budget: STEP_BUDGET,
-                trace: self.trace,
-                backend: Default::default(),
-            };
-            self.sim = Sim::Bff(Soup::new(cfg));
-        }
+        // Programs meet in pairs, so there must be an even number of them.
+        self.settings.num -= self.settings.num % 2;
+        self.active = self.settings.clone();
+        self.sim = self.active.build();
         self.epoch = 0;
         self.he.clear();
         self.uniq.clear();
@@ -146,6 +167,26 @@ impl App {
         self.alive = false;
         self.rendered_epoch = u64::MAX;
     }
+
+    fn step(&mut self) {
+        self.sim.epoch(self.epoch);
+        self.epoch += 1;
+        if self.epoch % 64 != 0 {
+            return;
+        }
+        let e = self.epoch as f64;
+        let m = metrics::compute(self.sim.soup(), self.sim.tokens(), self.epoch, self.sim.ops());
+        self.he.push([e, m.higher_entropy]);
+        if let Some(u) = m.unique_tokens {
+            self.uniq.push([e, u as f64]);
+        }
+        self.zero.push([e, m.zero_frac]);
+        self.h0.push([e, m.h0]);
+        self.alive = m.alive();
+        if self.alive && self.transition.is_none() {
+            self.transition = Some(e);
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -154,11 +195,11 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Computational Life").strong());
                 ui.add_space(8.0);
-                if ui.selectable_label(!self.spatial, "Live").clicked() {
-                    self.spatial = false;
+                if ui.selectable_label(!self.settings.spatial, "Live").clicked() {
+                    self.settings.spatial = false;
                 }
-                if ui.selectable_label(self.spatial, "Spatial").clicked() {
-                    self.spatial = true;
+                if ui.selectable_label(self.settings.spatial, "Spatial").clicked() {
+                    self.settings.spatial = true;
                 }
                 ui.add_space(8.0);
                 if ui
@@ -187,17 +228,17 @@ impl eframe::App for App {
                     ui.separator();
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    if self.spatial {
+                    if self.settings.spatial {
                         ui.label("Grid width");
-                        ui.add(egui::DragValue::new(&mut self.grid_w).speed(1).range(64..=512));
+                        ui.add(egui::DragValue::new(&mut self.settings.grid_w).speed(1).range(64..=512));
                         ui.label("Grid height");
-                        ui.add(egui::DragValue::new(&mut self.grid_h).speed(1).range(32..=512));
+                        ui.add(egui::DragValue::new(&mut self.settings.grid_h).speed(1).range(32..=512));
                         ui.label(egui::RichText::new("toroidal wrap").small().color(MUTED));
                         ui.checkbox(&mut self.color_family, "Color by genome");
                     } else {
                         ui.label("Tapes");
                         ui.add(
-                            egui::DragValue::new(&mut self.num)
+                            egui::DragValue::new(&mut self.settings.num)
                                 .speed(4096)
                                 .range(2048..=131_072),
                         );
@@ -210,10 +251,10 @@ impl eframe::App for App {
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label("Seed");
-                    ui.add(egui::DragValue::new(&mut self.seed).speed(1));
+                    ui.add(egui::DragValue::new(&mut self.settings.seed).speed(1));
                     ui.label("Mutation rate");
                     ui.add(
-                        egui::DragValue::new(&mut self.mut_rate)
+                        egui::DragValue::new(&mut self.settings.mut_rate)
                             .speed(0.0000_1)
                             .range(0.0..=0.01),
                     );
@@ -224,7 +265,7 @@ impl eframe::App for App {
                         )
                         .clicked()
                     {
-                        self.mut_rate = 0.0;
+                        self.settings.mut_rate = 0.0;
                     }
                 });
                 ui.add_space(8.0);
@@ -233,7 +274,7 @@ impl eframe::App for App {
                     ui.separator();
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.checkbox(&mut self.trace, "Trace tokens");
+                    ui.checkbox(&mut self.settings.trace, "Trace tokens");
                 });
             });
 
@@ -248,28 +289,18 @@ impl eframe::App for App {
                         .small()
                         .color(MUTED),
                 );
-                let n_close = self.num.min(64);
-                let key = format!("close{}", self.epoch);
                 if self.epoch != self.rendered_epoch || self.tex_close.is_none() {
-                    let soup = self.sim.soup().to_vec();
-                    render_grid(
-                        ctx, &key, &mut self.tex_close, &mut self.close_size,
-                        &soup[..n_close * 64], n_close, 16, 12, &self.colors,
-                    );
+                    render_grid(ctx, "close-up", &mut self.tex_close, &self.sim.soup()[..64 * 64], 8, &self.colors);
                 }
                 if let Some(t) = &self.tex_close {
-                    let (w, h) = (self.close_size[0] as f32, self.close_size[1] as f32);
-                    ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::vec2(w, h)));
+                    ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::Vec2::splat(320.0)));
                 }
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("Dominant genome").strong());
-                let soup = self.sim.soup().to_vec();
-                let (tape, n) = dominant_tape(&soup);
-                let pct = 100.0 * n as f64 / self.num as f64;
-                ui.label(format!(
-                    "The most common program appears on {n} of {} tapes ({pct:.1}%).",
-                    self.num
-                ));
+                let (tape, n) = dominant_tape(self.sim.soup());
+                let num = self.sim.soup().len() / 64;
+                let pct = 100.0 * n as f64 / num as f64;
+                ui.label(format!("The most common first 8 characters open {n} of {num} tapes ({pct:.1}%)."));
                 ui.horizontal_wrapped(|ui| {
                     for &b in &tape {
                         let col = self.colors[b as usize];
@@ -298,7 +329,7 @@ impl eframe::App for App {
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            Self::legend(ui, self.spatial, self.color_family);
+            Self::legend(ui, self.active.spatial, self.color_family);
             ui.horizontal(|ui| {
                 self.status(ui, self.epoch);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -307,64 +338,33 @@ impl eframe::App for App {
                 });
             });
 
-            let avail = ui.available_size();
-            let zoom = if self.spatial {
-                ((avail.x / self.grid_w as f32)
-                    .min(avail.y / self.grid_h as f32))
-                    .floor()
-                    .clamp(1.0, 8.0) as usize
-            } else {
-                self.zoom as usize
-            };
-            let soup = self.sim.soup().to_vec();
-            let num = self.num;
-            let gw = if self.spatial { self.grid_w } else { 0 };
-            if self.epoch != self.rendered_epoch
-                || self.zoom != self.rendered_zoom
-                || self.color_family != self.rendered_family
-                || self.tex.is_none()
-            {
-                if self.color_family && gw > 0 {
-                    render_family(ctx, "soup", &mut self.tex, &mut self.img_size, &soup, num, gw, zoom);
+            let family = self.color_family && self.active.spatial;
+            if self.epoch != self.rendered_epoch || family != self.rendered_family || self.tex.is_none() {
+                let (soup, cols) = (self.sim.soup(), self.active.columns());
+                if family {
+                    render_family(ctx, "soup", &mut self.tex, soup, cols);
                 } else {
-                    render_grid(
-                        ctx, "soup", &mut self.tex, &mut self.img_size,
-                        &soup, num, if gw > 0 { gw } else { num.min(1024) }, zoom,
-                        &self.colors,
-                    );
+                    render_grid(ctx, "soup", &mut self.tex, soup, cols, &self.colors);
                 }
                 self.rendered_epoch = self.epoch;
-                self.rendered_zoom = self.zoom;
-                self.rendered_family = self.color_family;
+                self.rendered_family = family;
             }
             if let Some(t) = &self.tex {
-                let (w, h) = (self.img_size[0] as f32, self.img_size[1] as f32);
-                egui::ScrollArea::both()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::vec2(w, h)));
-                    });
+                show_soup(ui, t, self.zoom);
             }
         });
 
+        // Wait until a drag or a typed number is finished before starting over.
+        let editing = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input();
+        if self.settings != self.active && !editing {
+            self.restart();
+            ctx.request_repaint();
+        }
+
         if self.running {
-            for _ in 0..EPOCHS_PER_FRAME {
-                self.sim.epoch(self.epoch);
-                self.epoch += 1;
-            }
-            if self.epoch % 64 == 0 {
-                let m = metrics::compute(self.sim.soup(), self.sim.tokens(), self.epoch, self.sim.ops());
-                self.he.push([self.epoch as f64, m.higher_entropy]);
-                if let Some(u) = m.unique_tokens {
-                    self.uniq.push([self.epoch as f64, u as f64]);
-                }
-                self.zero.push([self.epoch as f64, m.zero_frac]);
-                self.h0.push([self.epoch as f64, m.h0]);
-                if self.transition.is_none() && m.higher_entropy > 1.0 {
-                    self.transition = Some(self.epoch as f64);
-                }
-                let last = m.higher_entropy;
-                self.alive = last > 1.0;
+            let start = web_time::Instant::now();
+            while start.elapsed() < FRAME_BUDGET {
+                self.step();
             }
             ctx.request_repaint();
         }
@@ -383,16 +383,11 @@ impl App {
                 ui.label(egui::RichText::new("dim block").color(egui::Color32::from_rgb(90, 90, 105)).strong());
                 ui.label(egui::RichText::new("= unique program").small().color(MUTED));
             } else {
-                let sw = |ui: &mut egui::Ui, col: egui::Color32, what: &str| {
-                    ui.label(egui::RichText::new("█").color(col).size(13.0));
-                    ui.label(egui::RichText::new(what).small().color(MUTED));
-                    ui.add_space(6.0);
-                };
-                sw(ui, egui::Color32::from_rgb(0, 192, 0), "loops [ ]");
-                sw(ui, egui::Color32::from_rgb(200, 0, 200), "edits + - . ,");
-                sw(ui, egui::Color32::from_rgb(200, 128, 220), "moves < > { }");
-                sw(ui, egui::Color32::from_rgb(255, 0, 0), "empty");
-                sw(ui, egui::Color32::from_rgb(192, 192, 192), "data byte");
+                swatch(ui, egui::Color32::from_rgb(0, 192, 0), "loops [ ]");
+                swatch(ui, egui::Color32::from_rgb(200, 0, 200), "edits + - . ,");
+                swatch(ui, egui::Color32::from_rgb(200, 128, 220), "moves < > { }");
+                swatch(ui, egui::Color32::from_rgb(255, 0, 0), "empty");
+                swatch(ui, egui::Color32::from_rgb(192, 192, 192), "data byte");
             }
             if spatial {
                 ui.add_space(8.0);
@@ -459,7 +454,7 @@ impl App {
         w.show(ctx, |ui| {
             ui.label(egui::RichText::new("What you are looking at").strong().size(16.0));
             ui.add_space(4.0);
-            ui.label("This is a soup of tiny programs. Each row of dots is one program, 64 characters long.");
+            ui.label("This is a soup of tiny programs. Each 8 by 8 tile is one program, 64 characters long.");
             ui.add_space(8.0);
             ui.label("The colors mean:");
             for (text, col) in [

@@ -36,7 +36,6 @@ pub fn glyph(b: u8) -> char {
     }
 }
 
-
 pub fn fnv64(t: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for &b in t {
@@ -63,112 +62,106 @@ pub fn hsv_rgb(h: f32, s: f32, v: f32) -> egui::Color32 {
     egui::Color32::from_rgb((r * 255.0) as u8, (g * 255.0) as u8, (b * 255.0) as u8)
 }
 
-/// Solid-square view (paper Fig. 8): each tape is one coloured square, tinted
-/// by genome family — clonal territories and competing lineages pop out.
+/// Shrinking blends dots and enlarging keeps them crisp.
+const DOTS: egui::TextureOptions = egui::TextureOptions {
+    magnification: egui::TextureFilter::Nearest,
+    minification: egui::TextureFilter::Linear,
+    ..egui::TextureOptions::NEAREST
+};
+
+fn upload(
+    ctx: &egui::Context,
+    name: &str,
+    tex: &mut Option<egui::TextureHandle>,
+    size: [usize; 2],
+    pixels: Vec<egui::Color32>,
+) {
+    let img = egui::ColorImage { size, pixels };
+    match tex {
+        Some(t) => t.set(img, DOTS),
+        None => *tex = Some(ctx.load_texture(name, img, DOTS)),
+    }
+}
+
+/// Columns for a soup that has no grid of its own. Three wide by two tall suits
+/// the space both apps give it.
+pub fn columns(num: usize) -> usize {
+    (num as f64 * 1.5).sqrt().ceil() as usize
+}
+
+/// One dot per program (paper Fig. 8), coloured by genome, so territories and
+/// competing lineages stand out.
 pub fn render_family(
     ctx: &egui::Context,
-    key: &str,
+    name: &str,
     tex: &mut Option<egui::TextureHandle>,
-    size_out: &mut [usize; 2],
     soup: &[u8],
-    num: usize,
-    width: usize,
-    block: usize,
+    cols: usize,
 ) {
+    let genomes: Vec<u64> = soup.chunks(64).map(fnv64).collect();
     let mut counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::new();
-    for p in 0..num {
-        *counts.entry(fnv64(&soup[p * 64..p * 64 + 64])).or_insert(0) += 1;
+    for &g in &genomes {
+        *counts.entry(g).or_insert(0) += 1;
     }
     let mut fams: Vec<(u64, usize)> = counts.into_iter().collect();
-    fams.sort_by(|a, b| b.1.cmp(&a.1));
+    // Ties break on the genome, so colours don't flicker between frames.
+    fams.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     fams.truncate(48);
-    let pal: Vec<egui::Color32> = (0..fams.len())
-        .map(|r| hsv_rgb((r as f32 * 0.61803398875) % 1.0, 0.62, 0.95))
+    let colour: std::collections::HashMap<u64, egui::Color32> = fams
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.1 > 1)
+        .map(|(r, f)| (f.0, hsv_rgb((r as f32 * 0.618_034) % 1.0, 0.62, 0.95)))
         .collect();
-    let mut fam_of = std::collections::HashMap::new();
-    for (r, &(fh, _)) in fams.iter().enumerate() {
-        fam_of.insert(fh, r);
-    }
-    let rows = num.div_ceil(width);
-    let mut img = egui::ColorImage::new(
-        [width * block, rows * block],
-        egui::Color32::from_rgb(10, 10, 12),
-    );
-    for p in 0..num {
-        let h = fnv64(&soup[p * 64..p * 64 + 64]);
-        let col = match fam_of.get(&h) {
-            Some(&r) => pal[r],
-            // Unique tape: muted per-tape hue so pre-life reads as a
-            // confetti field, not a broken empty screen.
-            None => hsv_rgb((h as f32 / u64::MAX as f32) % 1.0, 0.28, 0.42),
-        };
-        let bx = (p % width) * block;
-        let by = (p / width) * block;
-        for dy in 0..block {
-            for dx in 0..block {
-                img.pixels[bx + dx + (by + dy) * width * block] = col;
-            }
-        }
-    }
-    size_out[0] = width * block;
-    size_out[1] = rows * block;
-    let opts = egui::TextureOptions::NEAREST;
-    match tex {
-        Some(t) => t.set(img.clone(), opts),
-        None => *tex = Some(ctx.load_texture(key, img, opts)),
-    }
+    let rows = genomes.len().div_ceil(cols);
+    let mut pixels: Vec<egui::Color32> = genomes
+        .iter()
+        // Unique programs get a muted hue, so a soup before life reads as
+        // confetti and not as a broken, empty screen.
+        .map(|g| *colour.get(g).unwrap_or(&hsv_rgb(*g as f32 / u64::MAX as f32, 0.28, 0.42)))
+        .collect();
+    pixels.resize(cols * rows, egui::Color32::BLACK);
+    upload(ctx, name, tex, [cols, rows], pixels);
 }
 
+/// One dot per byte. Each program is an 8x8 tile, read left to right and top to
+/// bottom, as in the original's drawings.
 pub fn render_grid(
     ctx: &egui::Context,
-    tex_key: &str,
+    name: &str,
     tex: &mut Option<egui::TextureHandle>,
-    size_out: &mut [usize; 2],
     soup: &[u8],
-    num: usize,
-    width: usize,
-    block: usize,
+    cols: usize,
     colors: &[egui::Color32],
 ) {
-    if soup.len() != num * 64 || num == 0 {
-        return;
-    }
-    let rows = num.div_ceil(width);
-    let prog_h = 8 * block;
-    let size = [width * block, rows * prog_h];
-    let mut buf = vec![egui::Color32::BLACK; size[0] * size[1]];
+    let rows = (soup.len() / 64).div_ceil(cols);
+    let width = cols * 8;
+    let mut pixels = vec![egui::Color32::BLACK; width * rows * 8];
     for (p, prog) in soup.chunks(64).enumerate() {
-        let bx = (p % width) * block;
-        let by = (p / width) * prog_h;
+        let corner = (p / cols) * 8 * width + (p % cols) * 8;
         for (j, &b) in prog.iter().enumerate() {
-            let x = bx + (j % 8) * block;
-            let y = by + (j / 8) * block;
-            for dy in 0..block {
-                for dx in 0..block {
-                    if x + dx < size[0] && y + dy < size[1] {
-                        buf[(y + dy) * size[0] + x + dx] = colors[b as usize];
-                    }
-                }
-            }
+            pixels[corner + (j / 8) * width + j % 8] = colors[b as usize];
         }
     }
-    let img = egui::ColorImage {
-        size,
-        pixels: buf,
-    };
-    match tex.take() {
-        Some(mut t) => {
-            t.set(img, egui::TextureOptions::NEAREST);
-            *tex = Some(t);
-        }
-        None => {
-            let t = ctx.load_texture(tex_key, img, egui::TextureOptions::NEAREST);
-            *tex = Some(t);
-        }
-    }
-    *size_out = size;
+    upload(ctx, name, tex, [width, rows * 8], pixels);
 }
 
+/// Show a drawn soup. Zoom 1 fits it to the space available; more scrolls.
+pub fn show_soup(ui: &mut egui::Ui, tex: &egui::TextureHandle, zoom: u32) {
+    let (avail, size) = (ui.available_size(), tex.size_vec2());
+    let fit = (avail.x / size.x).min(avail.y / size.y);
+    egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        ui.add(egui::Image::from_texture(tex).fit_to_exact_size(size * fit * zoom as f32));
+    });
+}
+
+/// A legend entry: a coloured square and what it means.
+pub fn swatch(ui: &mut egui::Ui, color: egui::Color32, what: &str) {
+    let (square, _) = ui.allocate_exact_size(egui::vec2(11.0, 11.0), egui::Sense::hover());
+    ui.painter().rect_filled(square, 2.0, color);
+    ui.label(egui::RichText::new(what).small().color(MUTED));
+    ui.add_space(6.0);
+}
 
 /// Most common program (by first-8-byte key) and its copy count.
 pub fn dominant_tape(soup: &[u8]) -> ([u8; 64], usize) {
@@ -191,4 +184,5 @@ pub fn dominant_tape(soup: &[u8]) -> ([u8; 64], usize) {
     }
     (tapes[&best_key], best_n)
 }
+
 pub use bff_core::text::{base64, bff_view};

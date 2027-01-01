@@ -9,6 +9,7 @@ bff-render = { path = "../bff-render" }
 egui = "0.31"
 eframe = "0.31"
 egui_plot = "0.31"
+web-time = "1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
