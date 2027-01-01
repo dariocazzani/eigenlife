@@ -12,7 +12,7 @@ Every step below ends with something you can use, and nothing that works today s
 | `eigenlife-cli` | the `eigenlife` command |
 | `web` | one page, used both in the browser and on your own machine |
 
-Today there are also two interpreters, two copies of the soup loop and a native app, all on their way out.
+Today there is also a native app, on its way out.
 
 The engine has four places to plug something in:
 
@@ -21,7 +21,7 @@ The engine has four places to plug something in:
 - **Physics:** what limits a run and what goes wrong in it, such as step limits, mutation and noise.
 - **Probes:** what gets measured.
 
-It has to keep three promises, and a test will hold it to each:
+It has to keep three promises, and a test holds it to each:
 
 1. The same seed gives the same universe, on any machine and any number of threads.
 2. With every extra switched off, runs match the original code byte for byte.
@@ -34,7 +34,7 @@ It has to keep three promises, and a test will hold it to each:
 - [x] Commit the unfinished self-replicator check (`self-rep`).
 - [x] Make the demo's settings work, and keep the page responsive once life takes over.
 - [x] Fix the takeover detector, which also fired on lifeless soups, and correct the README.
-- [ ] Rerun the 24 soups and add how many came alive.
+- [x] Rerun the 24 soups and add how many came alive: 10, or 42%.
 - [x] Rename the crates and the command.
 - [x] Rename the GitHub repo, which moves the demo to its new address.
 - [x] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
@@ -46,10 +46,12 @@ It has to keep three promises, and a test will hold it to each:
 
 **You can use:** all 13 languages of the original code, in the terminal and in the demo, plus your own BFF-style language from a small text file.
 
-- [ ] Turn languages into data: a table for the BFF family, with Forth and SUBLEQ behind the same interface.
-- [ ] Use one soup loop for both the mixed world and the grid.
-- [ ] Check every language against the original's reference output on every push.
-- [ ] Add `--lang` to the command and a language picker to the demo.
+- [x] Turn languages into data: a text file for each of the BFF family, with Forth and SUBLEQ behind the same interface.
+- [x] Use one soup loop for both the mixed world and the grid.
+- [x] Match the original code's grid. Its edges are walls, where ours wrapped around and used the same random numbers twice.
+- [x] Check every language against the original's soups on every push.
+- [x] Add `--lang` to the command and a language picker to the demo.
+- [x] Write a replicator for every language, to plant.
 
 **Done when** 13 of 13 languages match byte for byte and the old engine is deleted.
 
@@ -70,7 +72,6 @@ It has to keep three promises, and a test will hold it to each:
 
 - [ ] Add `eigenlife reproduce <result>`. It can be stopped and resumed, and prints the paper's number next to ours.
 - [ ] Use 100 soups per setting where the paper used 1,000. That pins a rate down to about ±10 points, and more soups can be added later.
-- [ ] Match the original code's grid. Its edges are walls, ours wraps around, and ours also uses the same random numbers twice.
 
 **Done when** every row has our number, its uncertainty and the command that made it. The Z80, the 8080 and single long tapes wait, because each needs a different engine.
 
@@ -94,7 +95,8 @@ Started early, because the old apps were hard to use.
 - [x] Pick a world, its size, its mutation rate and a seed. Zoom in to the code, and click any program to read it.
 - [x] Plant a replicator, for when waiting thousands of epochs is no fun.
 - [x] Give every run a link that recreates the same universe.
-- [ ] Pick a language (after step 2), and step through a single meeting.
+- [x] Pick a language.
+- [ ] Step through a single meeting.
 - [ ] Drive the full-speed engine from the same page on your own machine, and replay recorded runs.
 - [ ] Delete the native app once the page does everything it does.
 
