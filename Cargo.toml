@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/eigenlife", "crates/eigenlife-cli", "crates/eigenlife-dash", "crates/eigenlife-wasm"]
+members = ["crates/eigenlife", "crates/eigenlife-cli", "crates/eigenlife-wasm"]
 resolver = "2"
 
 [workspace.package]

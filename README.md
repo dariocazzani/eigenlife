@@ -100,22 +100,14 @@ about 1% of the original's.
 cargo build --release
 
 sh scripts/build-web.sh && python3 -m http.server -d site 8080    # the page
-target/release/eigenlife-dash                                     # native app, with Replay
 target/release/eigenlife run --seed 42 --out data/run.jsonl       # one soup
 target/release/eigenlife run --grid 240x135 --lang forth          # a grid, in Forth
 target/release/eigenlife self-rep --seed 0 --epoch 2432           # who replicates?
 target/release/eigenlife run-single '[[{.>]-]'                    # what does this program do?
 ```
 
-Building the page needs `wasm-bindgen` 0.2.130. To record a run for Replay, save its
-metrics and snapshots to the paths the native app opens by default:
-
-```sh
-target/release/eigenlife run --num 16384 --epochs 4096 --trace \
-  --out data/demo.jsonl --snapshots data/snaps-demo --snapshot-interval 64
-```
-
-You only need `env.sh` if you keep the Rust toolchain inside this folder.
+Building the page needs `wasm-bindgen` 0.2.130. You only need `env.sh` if you keep the
+Rust toolchain inside this folder.
 
 ## Metrics
 
@@ -134,7 +126,6 @@ You only need `env.sh` if you keep the Rust toolchain inside this folder.
 ```
 crates/eigenlife         the engine: languages, soups, metrics
 crates/eigenlife-cli     the `eigenlife` command
-crates/eigenlife-dash    native app
 crates/eigenlife-wasm    the engine, for the page
 site                     the page: plain HTML, CSS and JavaScript (only the engine is built)
 ```
