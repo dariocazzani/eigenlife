@@ -14,11 +14,12 @@ use egui_plot::{Line, Plot};
 
 use bff_core::lang::STEP_BUDGET;
 use bff_core::metrics::ALIVE;
-use bff_render::{byte_colors, dominant_tape, glyph, render_family, render_grid, LIFE, MUTED, PRELIFE};
+use bff_render::{
+    byte_colors, columns, dominant_tape, glyph, render_family, render_grid, show_soup, swatch, LIFE,
+    MUTED, PRELIFE,
+};
 use bff_core::soup::{self, Config, Soup};
 use bff_core::spatial::{SpatialConfig, SpatialSoup};
-
-// ---------------------------------------------------------------- palette
 
 // ---------------------------------------------------------------- worker
 
@@ -49,6 +50,8 @@ fn spawn_run(
     interval: u64,
     render_every: u64,
 ) -> RunHandle {
+    // Programs meet in pairs, so a mixed soup needs an even number of them.
+    let num = if spatial { grid_w * grid_h } else { num - num % 2 };
     let stop = Arc::new(AtomicBool::new(false));
     let pause = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(WorkerState {
@@ -73,7 +76,7 @@ fn spawn_run(
             if spatial {
                 let cfg = SpatialConfig {
                     width: grid_w,
-                    height: num / grid_w,
+                    height: grid_h,
                     seed,
                     mutation_prob: mp,
                     step_budget: STEP_BUDGET,
@@ -236,12 +239,6 @@ fn detect_transition(he: &[[f64; 2]]) -> Option<f64> {
     he.iter().find(|p| p[1] >= ALIVE).map(|p| p[0])
 }
 
-/// Most frequent 64-byte tape and how many tapes share it.
-
-// ---------------------------------------------------------------- rendering
-
-#[allow(clippy::too_many_arguments)]
-/// FNV-1a over a tape, for genome-family grouping.
 // ---------------------------------------------------------------- app
 
 /// Repo root, derived from the executable's location
@@ -275,8 +272,6 @@ struct App {
     // rendering
     tex: Option<egui::TextureHandle>,
     tex_close: Option<egui::TextureHandle>,
-    img_size: [usize; 2],
-    close_size: [usize; 2],
     rendered_epoch: u64,
     colors: Vec<egui::Color32>,
     // replay
@@ -290,7 +285,6 @@ struct App {
     help_open: bool,
     // soup view
     zoom: u32,
-    rendered_zoom: u32,
     // replay transport
     replay_play: bool,
     last_advance: Instant,
@@ -328,8 +322,6 @@ impl App {
             paused: false,
             tex: None,
             tex_close: None,
-            img_size: [0, 0],
-            close_size: [0, 0],
             rendered_epoch: u64::MAX,
             colors: byte_colors(),
             replay: None,
@@ -339,8 +331,7 @@ impl App {
             transition: None,
             alive: false,
             help_open: false,
-            zoom: 3,
-            rendered_zoom: 0,
+            zoom: 1,
             replay_play: false,
             last_advance: Instant::now(),
         }
@@ -502,11 +493,6 @@ impl App {
                         .color(MUTED),
                 );
             } else {
-                let swatch = |ui: &mut egui::Ui, col: egui::Color32, what: &str| {
-                    ui.label(egui::RichText::new("█").color(col).size(13.0));
-                    ui.label(egui::RichText::new(what).small().color(MUTED));
-                    ui.add_space(6.0);
-                };
                 swatch(ui, egui::Color32::from_rgb(0, 192, 0), "loops [ ]");
                 swatch(
                     ui,
@@ -592,7 +578,7 @@ impl App {
             );
             ui.add_space(4.0);
             ui.label(
-                "This is a soup of tiny programs. Each row of dots is one program, \
+                "This is a soup of tiny programs. Each 8 by 8 tile is one program, \
                  64 characters long.",
             );
             ui.add_space(8.0);
@@ -667,6 +653,7 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| self.toolbar(ui));
+        self.help_window(ctx);
 
         // Hyperparams live here, out of the toolbar: named sections in
         // cards so the controls explain themselves.
@@ -883,32 +870,18 @@ impl eframe::App for App {
                                 .small()
                                 .color(MUTED),
                         );
-                        let n_close = num.min(64);
-                        let key = format!("close{epoch}");
                         if epoch != self.rendered_epoch || self.tex_close.is_none() {
-                            render_grid(
-                                ctx,
-                                &key,
-                                &mut self.tex_close,
-                                &mut self.close_size,
-                                &soup[..n_close * 64],
-                                n_close,
-                                16,
-                                12,
-                                &self.colors,
-                            );
+                            render_grid(ctx, "close-up", &mut self.tex_close, &soup[..64 * 64], 8, &self.colors);
                         }
                         if let Some(t) = &self.tex_close {
-                            let w = self.close_size[0] as f32;
-                            let h = self.close_size[1] as f32;
-                            ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::vec2(w, h)));
+                            ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::Vec2::splat(360.0)));
                         }
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new("Dominant genome").strong());
                         let (tape, n) = dominant_tape(&soup);
                         let pct = 100.0 * n as f64 / num as f64;
                         ui.label(format!(
-                            "The most common program appears on {n} of {num} tapes ({pct:.1}%).",
+                            "The most common first 8 characters open {n} of {num} tapes ({pct:.1}%).",
                         ));
                         ui.horizontal_wrapped(|ui| {
                             for &b in &tape {
@@ -948,55 +921,19 @@ impl eframe::App for App {
                         },
                     );
                 });
-                let gw = if self.spatial { self.grid_w } else { 0 };
-                if epoch != self.rendered_epoch
-                    || self.zoom != self.rendered_zoom
-                    || self.tex.is_none()
-                    || self.color_family != self.rendered_family
-                {
-                    if self.color_family && gw > 0 {
-                        render_family(
-                            ctx,
-                            "soup",
-                            &mut self.tex,
-                            &mut self.img_size,
-                            &soup,
-                            num,
-                            gw,
-                            self.zoom as usize,
-                        );
+                let family = self.color_family && self.spatial;
+                if epoch != self.rendered_epoch || self.tex.is_none() || family != self.rendered_family {
+                    let cols = if self.spatial { self.grid_w } else { columns(num) };
+                    if family {
+                        render_family(ctx, "soup", &mut self.tex, &soup, cols);
                     } else {
-                        render_grid(
-                            ctx,
-                            "soup",
-                            &mut self.tex,
-                            &mut self.img_size,
-                            &soup,
-                            num,
-                            if gw > 0 { gw } else { num.min(1024) },
-                            self.zoom as usize,
-                            &self.colors,
-                        );
+                        render_grid(ctx, "soup", &mut self.tex, &soup, cols, &self.colors);
                     }
                     self.rendered_epoch = epoch;
-                    self.rendered_zoom = self.zoom;
-                    self.rendered_family = self.color_family;
+                    self.rendered_family = family;
                 }
                 if let Some(t) = &self.tex {
-                    let w = self.img_size[0] as f32;
-                    let h = self.img_size[1] as f32;
-                    let (dw, dh) = if self.spatial {
-                        let avail = ui.available_width();
-                        let scale = (avail / w).clamp(0.25, 8.0);
-                        (w * scale, h * scale)
-                    } else {
-                        (w, h)
-                    };
-                    egui::ScrollArea::both()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::vec2(dw, dh)));
-                        });
+                    show_soup(ui, t, self.zoom);
                 }
             } else {
                 // Empty state: teach the interface, invite the first action.

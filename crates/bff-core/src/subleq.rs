@@ -7,7 +7,7 @@
 //! if the result is zero or negative, jump, else advance 4.
 //! Ported verbatim from `reference/cubff/rsubleq4.cu`.
 
-use crate::lang::{PROG_LEN, TAPE_LEN};
+use crate::lang::TAPE_LEN;
 
 /// Evaluate one tape; returns the number of steps executed.
 pub fn evaluate_subleq4(tape: &mut [u8; TAPE_LEN], step_budget: usize) -> usize {
@@ -71,6 +71,5 @@ mod tests {
         }
         let n = evaluate_subleq4(&mut tape, 4096);
         assert!(n <= 4096);
-        let _ = PROG_LEN;
     }
 }
