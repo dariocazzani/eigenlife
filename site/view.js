@@ -1,7 +1,7 @@
 // Draws the soup on the graphics card. Each program is a tile of 8 by 8 bytes.
 // Zoomed in far enough, the bytes turn into the characters they are.
 
-const PER_ROW = 32; // programs per row of the data texture
+const PER_ROW = 64; // programs per row of the data texture
 const KIN_ROW = 2048;
 const GLYPH_SIZE = 12; // show characters once a byte is this many pixels wide
 const MAX_CELL = 36;
@@ -78,8 +78,22 @@ export class View {
     this.x = 0; // where the soup's corner sits, in css pixels
     this.y = 0;
     this.fitted = true;
-    const gl = (this.gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false }));
-    if (!gl) throw new Error('This page needs WebGL 2, which this browser has turned off or does not support.');
+    this.gl = this.canvas.getContext('webgl2', { antialias: false, alpha: false });
+    if (!this.gl) throw new Error('This page needs WebGL 2, which this browser has turned off or does not support.');
+    this.prepare();
+    // The graphics card can drop everything, for example when a laptop sleeps.
+    this.canvas.addEventListener('webglcontextlost', (e) => e.preventDefault());
+    this.canvas.addEventListener('webglcontextrestored', () => {
+      this.prepare();
+      this.dress(this.theme);
+      if (this.data) this.show(this.data.soup, this.data.kin, this.data.cols);
+    });
+    new ResizeObserver(() => this.resize()).observe(stage);
+    this.listen();
+  }
+
+  prepare() {
+    const { gl } = this;
     const program = gl.createProgram();
     for (const [kind, source] of [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, FRAGMENT]]) {
       const shader = gl.createShader(kind);
@@ -99,8 +113,6 @@ export class View {
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
       gl.uniform1i(this.at(name), unit);
     });
-    new ResizeObserver(() => this.resize()).observe(stage);
-    this.listen();
   }
 
   /** The colours of a theme: 256 bytes, then 256 lineages. */
@@ -128,7 +140,7 @@ export class View {
     load(0, PER_ROW * 64, Math.ceil(count / PER_ROW), soup);
     load(1, KIN_ROW, Math.ceil(count / KIN_ROW), kin);
     const resized = !this.data || this.data.cols !== cols || this.data.count !== count;
-    this.data = { soup, cols, count, rows: Math.ceil(count / cols) };
+    this.data = { soup, kin, cols, count, rows: Math.ceil(count / cols) };
     if (resized) this.fit();
     else this.draw();
   }
@@ -141,8 +153,9 @@ export class View {
       c.height = Math.round(height * dpr);
     }
     this.size = { width, height, dpr };
-    if (this.fitted) this.fit();
-    else this.draw(true);
+    if (!this.data) return;
+    if (this.fitted) this.cell = this.fitCell();
+    this.paint(); // at once: resizing cleared the canvas, and waiting would flash
   }
 
   fitCell() {
@@ -185,9 +198,7 @@ export class View {
     this.y = hold(this.y, h, height);
   }
 
-  /** `now` draws at once; resizing clears the canvas, and waiting would flash. */
-  draw(now = false) {
-    if (now) return this.paint();
+  draw() {
     if (this.queued) return;
     this.queued = requestAnimationFrame(() => {
       this.queued = 0;
@@ -213,7 +224,7 @@ export class View {
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     this.letter();
     this.canvas.style.touchAction = this.fitted ? 'pan-y' : 'none';
-    this.onMove(cell, this.fitted);
+    this.onMove(cell);
   }
 
   /** Write the characters over the dots. */
@@ -229,15 +240,13 @@ export class View {
     const y0 = Math.max(0, Math.floor(-this.y / cell));
     const x1 = Math.min(data.cols * 8, Math.ceil((size.width - this.x) / cell));
     const y1 = Math.min(data.rows * 8, Math.ceil((size.height - this.y) / cell));
-    for (const [code, ink] of [[true, theme.onStain], [false, theme.onData]]) {
-      text.fillStyle = ink;
-      for (let y = y0; y < y1; y++) {
-        for (let x = x0; x < x1; x++) {
-          const p = (y >> 3) * data.cols + (x >> 3);
-          const byte = data.soup[p * 64 + (y & 7) * 8 + (x & 7)];
-          if (p >= data.count || byte <= 32 || byte > 126 || theme.isCode(byte) !== code) continue;
-          text.fillText(String.fromCharCode(byte), this.x + (x + 0.5) * cell, this.y + (y + 0.53) * cell);
-        }
+    for (let y = y0; y < y1; y++) {
+      for (let x = x0; x < x1; x++) {
+        const p = (y >> 3) * data.cols + (x >> 3);
+        const byte = data.soup[p * 64 + (y & 7) * 8 + (x & 7)];
+        if (p >= data.count || byte <= 32 || byte > 126) continue;
+        text.fillStyle = theme.ink[byte];
+        text.fillText(String.fromCharCode(byte), this.x + (x + 0.5) * cell, this.y + (y + 0.53) * cell);
       }
     }
   }
@@ -268,6 +277,7 @@ export class View {
       return { gap: Math.hypot(a.x - b.x, a.y - b.y), x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     };
     canvas.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
       canvas.setPointerCapture(e.pointerId);
       down.set(e.pointerId, local(e));
       if (down.size === 1) moved = 0;
@@ -313,6 +323,7 @@ export class View {
         '=': () => this.zoom(1.5),
         '-': () => this.zoom(1 / 1.5),
         0: () => this.fit(),
+        Enter: () => this.pick(this.size.width / 2, this.size.height / 2),
       }[e.key];
       if (!act || !this.data || e.metaKey || e.ctrlKey) return;
       e.preventDefault();

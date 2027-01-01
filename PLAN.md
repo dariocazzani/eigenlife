@@ -40,7 +40,7 @@ It has to keep three promises, and a test will hold it to each:
 - [x] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
 - [x] Check the engine against the original code's soups on every push. That used to be done by hand.
 
-**Done when** switching to Spatial in the demo starts a grid soup, and one wrong byte fails the build.
+**Done when** switching to Grid in the demo starts a grid soup, and one wrong byte fails the build.
 
 ## Step 2: one engine
 

@@ -123,7 +123,7 @@ crates/eigenlife         the engine: languages, soups, metrics
 crates/eigenlife-cli     the `eigenlife` command
 crates/eigenlife-dash    native app
 crates/eigenlife-wasm    the engine, for the page
-site                     the page: plain HTML, CSS and JavaScript, no build step
+site                     the page: plain HTML, CSS and JavaScript (only the engine is built)
 ```
 
 ## Citation

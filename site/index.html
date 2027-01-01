@@ -13,7 +13,8 @@
 <body>
 <header>
   <h1><svg class="logo" viewBox="0 0 54 10" aria-hidden="true"><rect class="loop" width="10" height="10"/><rect class="move" x="11" width="10" height="10"/><rect class="copy" x="22" width="10" height="10"/><rect class="move" x="33" width="10" height="10"/><rect class="loop" x="44" width="10" height="10"/></svg>Eigenlife</h1>
-  <p id="state" aria-live="polite"></p>
+  <p id="state"></p>
+  <p id="news" class="unseen" role="status"></p>
   <nav>
     <button id="share" class="plain">Copy link</button>
     <button id="theme" class="plain"></button>
@@ -24,13 +25,14 @@
 <main>
   <section class="stage" aria-label="The soup">
     <div id="frame">
-      <canvas id="soup" tabindex="0" role="img" aria-label="Every program in the soup, as tiles of 8 by 8 dots. Arrow keys move, plus and minus zoom, 0 fits."></canvas>
+      <canvas id="soup" tabindex="0" role="img" aria-label="Every program in the soup, as tiles of 8 by 8 dots. Arrow keys move, plus and minus zoom, 0 fits, and Enter reads the program in the middle."></canvas>
       <canvas id="glyphs" aria-hidden="true"></canvas>
     </div>
     <div class="float top">
       <div class="pick" role="radiogroup" aria-label="Color by">
         <label><input type="radio" name="paint" value="bytes" checked><span>Code</span></label>
         <label><input type="radio" name="paint" value="lineages"><span>Lineages</span></label>
+        <button type="button" class="why" data-why="paint" aria-label="What do Code and Lineages show?">?</button>
       </div>
     </div>
     <div class="float scale" aria-hidden="true"><i></i><span></span></div>
@@ -46,7 +48,7 @@
       <button id="play" class="round" aria-label="Pause"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="pause" d="M8 5.5v13M16 5.5v13"/><path class="go" d="M8 4.8v14.4L19 12Z"/></svg></button>
       <button id="step" class="plain">Step</button>
       <button id="again" class="plain">Restart</button>
-      <div class="count"><b id="epoch">0</b><span id="speed">epoch</span></div>
+      <div class="count"><b id="epoch">0</b><span><span id="speed">epochs</span><button type="button" class="why" data-why="epoch" aria-label="What is an epoch?">?</button></span></div>
       <div class="pick" role="radiogroup" aria-label="Pace">
         <label><input type="radio" name="pace" value="6"><span>Slow</span></label>
         <label><input type="radio" name="pace" value="30"><span>Steady</span></label>
@@ -54,7 +56,7 @@
       </div>
     </div>
     <div class="plot">
-      <h2>Complexity</h2>
+      <h2>Complexity<button type="button" class="why" data-why="complexity" aria-label="What is complexity?">?</button></h2>
       <div id="chart"></div>
     </div>
   </section>
@@ -62,59 +64,73 @@
   <aside>
     <section>
       <h2>Universe</h2>
-      <div class="field">
-        <span id="world-name">World</span>
-        <div class="pick" role="radiogroup" aria-labelledby="world-name">
-          <label><input type="radio" name="world" value="grid" checked><span>Grid</span></label>
-          <label><input type="radio" name="world" value="mixed"><span>Mixed</span></label>
-        </div>
+      <div class="worlds" role="radiogroup" aria-label="World">
+        <label><input type="radio" name="world" value="grid" checked><span><svg data-world="grid" aria-hidden="true"></svg>Grid</span></label>
+        <label><input type="radio" name="world" value="mixed"><span><svg data-world="mixed" aria-hidden="true"></svg>Mixed</span></label>
       </div>
       <p id="world-note" class="hint"></p>
-      <div class="field"><label for="size">Programs</label><select id="size"></select></div>
-      <div class="field"><label for="mutation">Mutation</label><span class="slide"><input id="mutation" type="range" min="0" max="7" step="1"><output for="mutation" id="mutation-value"></output></span></div>
-      <div class="field"><label for="seed">Seed</label><span class="seed"><input id="seed" type="number" min="0" max="4294967295" step="1" inputmode="numeric"><button id="roll">New</button></span></div>
+      <div class="field"><span><label for="size">Programs</label><button type="button" class="why" data-why="programs" aria-label="What are programs?">?</button></span><select id="size"></select></div>
+      <div class="field"><span><label for="mutation">Mutation</label><button type="button" class="why" data-why="mutation" aria-label="What is mutation?">?</button></span><span class="slide"><input id="mutation" type="range" min="0" max="7" step="1"><output for="mutation" id="mutation-value"></output></span></div>
+      <div class="field"><span><label for="seed">Seed</label><button type="button" class="why" data-why="seed" aria-label="What is a seed?">?</button></span><span class="seed"><input id="seed" type="number" min="0" max="4294967295" step="1" inputmode="numeric"><button id="roll">New</button></span></div>
     </section>
 
-    <section class="act">
+    <section>
       <button id="plant">Plant a replicator</button>
-      <p class="hint">Life can take thousands of epochs to appear by itself. This scatters 16 copies of a program that copies itself.</p>
+      <p class="hint">No need to wait for life to appear: this scatters 16 copies of a program that copies itself.</p>
     </section>
 
-    <section class="specimen">
-      <div class="title"><h2 id="focus-name">Most common program</h2><button id="unpick" class="plain" hidden>Clear</button></div>
+    <section>
+      <div class="title"><h2><span id="focus-name">Most common program</span><button type="button" class="why" data-why="common" aria-label="What is this program?">?</button></h2><button id="unpick" class="plain" hidden>Clear</button></div>
       <div class="facts">
         <canvas id="tile" width="0" height="0" role="img" aria-label="The program's 64 bytes"></canvas>
         <dl>
-          <div><dt>Run the same code</dt><dd id="copies"></dd></div>
+          <div><dt>Run the same code<button type="button" class="why" data-why="same" aria-label="What counts as the same code?">?</button></dt><dd id="copies"></dd></div>
           <div><dt>Share of the soup</dt><dd id="portion"></dd></div>
-          <div><dt>Copies itself</dt><dd id="replicates"></dd></div>
+          <div><dt>Copies itself<button type="button" class="why" data-why="itself" aria-label="How do we know it copies itself?">?</button></dt><dd id="replicates"></dd></div>
         </dl>
       </div>
       <p id="code"></p>
     </section>
 
     <section>
-      <h2>Key</h2>
+      <h2>What the colors mean<button type="button" class="why" data-why="bff" aria-label="What language is this?">?</button></h2>
       <ul id="key">
-        <li><i class="copy"></i><b>. ,</b><span>Copy a byte</span></li>
-        <li><i class="loop"></i><b>[ ]</b><span>Loop</span></li>
-        <li><i class="move"></i><b>&lt; &gt; { }</b><span>Move the heads</span></li>
-        <li><i class="math"></i><b>+ -</b><span>Change a byte</span></li>
-        <li><i class="zero"></i><b>0</b><span>Empty</span></li>
+        <li><i class="copy"></i><b>. ,</b><span>Copy between heads</span></li>
+        <li><i class="loop"></i><b>[ ]</b><span>Repeat until a zero</span></li>
+        <li><i class="move"></i><b>&lt; &gt; { }</b><span>Move a head</span></li>
+        <li><i class="math"></i><b>+ -</b><span>Add or take one</span></li>
+        <li><i class="zero"></i><b>0</b><span>Zero, ends a loop</span></li>
         <li><i class="data"></i><b></b><span>Data, does nothing</span></li>
       </ul>
+      <p id="key-lineages" class="hint" hidden>Each color is a lineage: programs that run the same code. Pale tiles have no relatives. A single color spreading means one program is taking over.</p>
     </section>
   </aside>
 </main>
 
-<dialog id="story" aria-labelledby="story-name">
-  <h2 id="story-name">Life from random bytes</h2>
-  <p>Every tile is a program of 64 random bytes. Each epoch the programs pair up, and each pair runs as one piece of code that can rewrite both halves. Nobody keeps score and nothing is rewarded.</p>
-  <p>For a long time nothing much happens. Then, in some soups, a program turns up that copies itself over its partner. Its copies do the same, and they take over. Complexity, the line at the bottom, jumps when that happens.</p>
-  <p>Drag to move, scroll to zoom, and click a program to read it. Zoom in far enough and the dots become characters.</p>
+<dialog id="story" aria-labelledby="story-name" closedby="any">
+  <h2 id="story-name" tabindex="-1" autofocus>Life from random bytes</h2>
+  <p>Every tile in the soup is a tiny program, 64 bytes long. They all start out random. Nobody keeps score, and nothing is rewarded.</p>
+
+  <h3>When two programs meet</h3>
+  <ol class="meeting">
+    <li><div><canvas data-tile="copier"></canvas><canvas data-tile="other"></canvas></div><p>Two programs are joined end to end.</p></li>
+    <li><div class="joined"><canvas data-tile="copier"></canvas><canvas data-tile="other"></canvas></div><p>They run as one, and can rewrite both halves.</p></li>
+    <li><div><canvas data-tile="copier"></canvas><canvas data-tile="copier"></canvas></div><p>They part again. Here the first copied itself over the second.</p></li>
+  </ol>
+  <p>A program that does this is a <b>replicator</b>. Its copies do the same to whoever they meet, so a single one can take over the soup. In some soups a replicator appears by itself, usually after thousands of epochs. An epoch is one round of meetings.</p>
+
+  <h3>Who meets whom</h3>
+  <div class="pair">
+    <p><svg data-world="grid" aria-hidden="true"></svg><b>Grid.</b> Every program has a place and only meets programs up to two steps away. Life spreads in waves.</p>
+    <p><svg data-world="mixed" aria-hidden="true"></svg><b>Mixed.</b> Programs are paired at random across the whole soup. Life takes over everywhere at once.</p>
+  </div>
+
+  <h3>Getting around</h3>
+  <p>Press <b>Plant a replicator</b> if you don't feel like waiting. Drag to move, scroll to zoom, and click a tile to read that program. Zoom in far enough and the dots become characters. The question marks explain everything else.</p>
   <p class="links"><a href="https://arxiv.org/abs/2406.19108">The paper this reproduces</a><a href="https://github.com/dariocazzani/eigenlife">Source code</a></p>
-  <form method="dialog"><button class="solid" autofocus>Close</button></form>
+  <form method="dialog"><button class="solid">Close</button></form>
 </dialog>
+<div id="why" popover="manual" role="tooltip"></div>
 <p id="trouble" role="alert" hidden></p>
 </body>
 </html>
