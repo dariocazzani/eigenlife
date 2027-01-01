@@ -18,18 +18,20 @@ python3 "$src"/make_2d_pattern.py 64 32 > grid
 # Copies itself, mirrored, onto its partner.
 replicator="[{.>]$(printf '+%.0s' {1..54})]>.{["
 
-# <label> <options>: the soup after 65 epochs, hashed with FNV-1a.
+# <label> <options>: the soup after 65 epochs, hashed with FNV-1a, and how many
+# instructions ran until then.
 grow() {
   label=$1; shift
   rm -rf out; mkdir out
-  ./main --num 2048 --max_epochs 65 --print_interval 64 --save_interval 64 --checkpoint_dir out --disable_output --log out/log "$@" > /dev/null
+  ./main --num 2048 --max_epochs 65 --print_interval 64 --save_interval 64 --checkpoint_dir out --log out/log "$@" > out/screen
   python3 - "$label" <<'PY'
-import sys
+import re, sys
 soup = open('out/0000000064.dat', 'rb').read()[24:]
 h = 0xcbf29ce484222325
 for b in soup:
     h = ((h ^ b) * 0x100000001b3) & (2**64 - 1)
-print(f'{sys.argv[1]:<28} 0x{h:016x}')
+ops = re.search(rb'ops: +(\d+) .*Epochs: +65 ', open('out/screen', 'rb').read())[1].decode()
+print(f'{sys.argv[1]:<28} 0x{h:016x} {ops:>10}')
 PY
 }
 for lang in "$src"/*.cu; do
