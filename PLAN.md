@@ -38,7 +38,7 @@ It has to keep three promises, and a test holds it to each:
 - [x] Rename the crates and the command.
 - [x] Rename the GitHub repo, which moves the demo to its new address.
 - [x] Delete leftovers: built web files, one-off scripts and a GitHub device ID.
-- [x] Check the engine against the original code's soups on every push. That used to be done by hand.
+- [x] Check the engine against the original code's soups before every merge. That used to be done by hand.
 
 **Done when** switching to Grid in the demo starts a grid soup, and one wrong byte fails the build.
 
@@ -49,7 +49,7 @@ It has to keep three promises, and a test holds it to each:
 - [x] Turn languages into data: a text file for each of the BFF family, with Forth and SUBLEQ behind the same interface.
 - [x] Use one soup loop for both the mixed world and the grid.
 - [x] Match the original code's grid. Its edges are walls, where ours wrapped around and used the same random numbers twice.
-- [x] Check every language against the original's soups on every push.
+- [x] Check every language against the original's soups before every merge.
 - [x] Add `--lang` to the command and a language picker to the demo.
 - [x] Write a replicator for every language, to plant.
 
@@ -80,7 +80,7 @@ It has to keep three promises, and a test holds it to each:
 **You can use:** Eigenlife as a dependency, with your own language, world, physics or probe in about 30 lines.
 
 - [ ] Settle the four plug points once two real users have shaped them: the paper, and an experiment that lives outside this repo.
-- [ ] Write a short guide with one runnable example per plug point, built on every push so it can't go stale.
+- [ ] Write a short guide with one runnable example per plug point, built before every merge so it can't go stale.
 - [ ] Release version 0.1 with a changelog.
 
 **Done when** a separate project uses all four without touching the engine.
