@@ -12,8 +12,6 @@ Every step below ends with something you can use, and nothing that works today s
 | `eigenlife-cli` | the `eigenlife` command |
 | `web` | one page, used both in the browser and on your own machine |
 
-Today there is also a native app, on its way out.
-
 The engine has four places to plug something in:
 
 - **Language:** what each byte does.
@@ -98,7 +96,7 @@ Started early, because the old apps were hard to use.
 - [x] Pick a language.
 - [ ] Step through a single meeting.
 - [ ] Drive the full-speed engine from the same page on your own machine, and replay recorded runs.
-- [ ] Delete the native app once the page does everything it does.
+- [x] Delete the native app. It was 1,113 lines next to an engine of 1,600, and the page does all it did except replaying recorded runs.
 
 **Done when** someone who has never heard of the paper opens a link and sees life start within a minute.
 

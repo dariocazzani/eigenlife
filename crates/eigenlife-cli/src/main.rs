@@ -96,7 +96,7 @@ struct Run {
     /// stack and SUBLEQ's subtractions end the trail.
     #[arg(long)]
     trace: bool,
-    /// Save the soup to this folder now and then, to replay it in the native app.
+    /// Save the soup to this folder now and then: all programs, 64 bytes each.
     #[arg(long)]
     snapshots: Option<PathBuf>,
     #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
