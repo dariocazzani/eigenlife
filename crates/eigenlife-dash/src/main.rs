@@ -26,6 +26,8 @@ use eigenlife::spatial::{SpatialConfig, SpatialSoup};
 struct WorkerState {
     epoch: u64,
     num: usize,
+    /// Width of the grid, if the soup has one.
+    grid: Option<usize>,
     soup: Vec<u8>,
     he: Vec<[f64; 2]>,
     uniq: Vec<[f64; 2]>,
@@ -57,6 +59,7 @@ fn spawn_run(
     let state = Arc::new(Mutex::new(WorkerState {
         epoch: 0,
         num,
+        grid: spatial.then_some(grid_w),
         soup: vec![0; num * 64],
         he: Vec::new(),
         uniq: Vec::new(),
@@ -337,6 +340,22 @@ impl App {
         }
     }
 
+    fn start(&mut self) {
+        self.handle = Some(spawn_run(
+            self.num,
+            self.seed,
+            self.mut_rate,
+            self.trace,
+            self.spatial,
+            self.grid_w,
+            self.grid_h,
+            16,
+            8,
+        ));
+        self.paused = false;
+        self.rendered_epoch = u64::MAX;
+    }
+
     /// Top toolbar: identity, mode, controls. Everything else recedes.
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -372,23 +391,7 @@ impl App {
                 if !self.replay_mode {
                     if self.handle.is_none() {
                         if ui.button("Start").clicked() {
-                            if self.spatial {
-                                self.num = self.grid_w * self.grid_h;
-                            }
-                            self.handle = Some(spawn_run(
-                                self.num,
-                                self.seed,
-                                self.mut_rate,
-                                self.trace,
-                                self.spatial,
-                                self.grid_w,
-                                self.grid_h,
-                                16,
-                                8,
-                            ));
-                            self.paused = false;
-                            self.rendered_epoch = u64::MAX;
-                            self.transition = None;
+                            self.start();
                         }
                     } else if ui
                         .button(if self.paused { "Resume" } else { "Pause" })
@@ -413,7 +416,6 @@ impl App {
                             Ok(r) => {
                                 self.replay = Some(r);
                                 self.rendered_epoch = u64::MAX;
-                                self.transition = None;
                             }
                             Err(e) => self.replay_err = Some(e),
                         }
@@ -539,14 +541,6 @@ impl App {
                     LIFE,
                     format!(
                         "Life emerged at epoch {t:.0}. A self-replicator is taking \
-                         over the soup — watch it become striped with clones."
-                    ),
-                );
-            } else if self.alive {
-                ui.colored_label(
-                    LIFE,
-                    format!(
-                        "Life · epoch {epoch}. A self-replicator is taking \
                          over the soup — watch it become striped with clones."
                     ),
                 );
@@ -778,6 +772,7 @@ impl eframe::App for App {
 
         // Gather what the canvas and charts show this frame.
         let mut soup_view: Option<(Vec<u8>, usize, u64)> = None;
+        let mut grid: Option<usize> = None;
         let mut he: Vec<[f64; 2]> = Vec::new();
         let mut uniq: Vec<[f64; 2]> = Vec::new();
         let mut zero: Vec<[f64; 2]> = Vec::new();
@@ -795,8 +790,9 @@ impl eframe::App for App {
                 h0 = r.h0.clone();
             }
         } else if let Some(h) = &self.handle {
-            if let Ok(st) = h.state.try_lock() {
+            if let Ok(st) = h.state.lock() {
                 soup_view = Some((st.soup.clone(), st.num, st.epoch));
+                grid = st.grid;
                 he = st.he.clone();
                 uniq = st.uniq.clone();
                 zero = st.zero.clone();
@@ -804,10 +800,8 @@ impl eframe::App for App {
             }
         }
 
-        if !he.is_empty() {
-            self.transition = detect_transition(&he).or(self.transition);
-            self.alive = he.last().is_some_and(|w| w[1] >= ALIVE);
-        }
+        self.transition = detect_transition(&he);
+        self.alive = he.last().is_some_and(|w| w[1] >= ALIVE);
 
         // Charts along the bottom: one row, four equal-width plots, fixed
         // strip height (no divider to fight with).
@@ -871,7 +865,7 @@ impl eframe::App for App {
                                 .color(MUTED),
                         );
                         if epoch != self.rendered_epoch || self.tex_close.is_none() {
-                            render_grid(ctx, "close-up", &mut self.tex_close, &soup[..64 * 64], 8, &self.colors);
+                            render_grid(ctx, "close-up", &mut self.tex_close, &soup[..soup.len().min(64 * 64)], 8, &self.colors);
                         }
                         if let Some(t) = &self.tex_close {
                             ui.add(egui::Image::from_texture(t).fit_to_exact_size(egui::Vec2::splat(360.0)));
@@ -905,7 +899,8 @@ impl eframe::App for App {
 
         // Center: the soup itself, with a zoom control.
         egui::CentralPanel::default().show(ctx, |ui| {
-            Self::legend(ui, self.spatial, self.color_family);
+            let family = self.color_family && grid.is_some();
+            Self::legend(ui, grid.is_some(), family);
             if let Some((soup, num, epoch)) = soup_view {
                 ui.horizontal(|ui| {
                     self.status(ui, epoch, true);
@@ -921,9 +916,8 @@ impl eframe::App for App {
                         },
                     );
                 });
-                let family = self.color_family && self.spatial;
                 if epoch != self.rendered_epoch || self.tex.is_none() || family != self.rendered_family {
-                    let cols = if self.spatial { self.grid_w } else { columns(num) };
+                    let cols = grid.unwrap_or_else(|| columns(num));
                     if family {
                         render_family(ctx, "soup", &mut self.tex, &soup, cols);
                     } else {
@@ -959,23 +953,7 @@ impl eframe::App for App {
                                 .add_sized([160.0, 40.0], egui::Button::new("Start"))
                                 .clicked()
                             {
-                                if self.spatial {
-                                    self.num = self.grid_w * self.grid_h;
-                                }
-                                self.handle = Some(spawn_run(
-                                    self.num,
-                                    self.seed,
-                                    self.mut_rate,
-                                    self.trace,
-                                    self.spatial,
-                                    self.grid_w,
-                                    self.grid_h,
-                                    16,
-                                    8,
-                                ));
-                                self.paused = false;
-                                self.rendered_epoch = u64::MAX;
-                                self.transition = None;
+                                self.start();
                             }
                         } else if self.replay.is_none() {
                             if ui.button("Load recording").clicked() {
@@ -984,7 +962,6 @@ impl eframe::App for App {
                                     Ok(r) => {
                                         self.replay = Some(r);
                                         self.rendered_epoch = u64::MAX;
-                                        self.transition = None;
                                     }
                                     Err(e) => self.replay_err = Some(e),
                                 }

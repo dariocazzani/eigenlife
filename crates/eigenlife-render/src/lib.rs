@@ -185,4 +185,4 @@ pub fn dominant_tape(soup: &[u8]) -> ([u8; 64], usize) {
     (tapes[&best_key], best_n)
 }
 
-pub use eigenlife::text::{base64, bff_view};
+pub use eigenlife::text::bff_view;

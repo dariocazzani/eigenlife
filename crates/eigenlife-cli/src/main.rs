@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
@@ -42,7 +42,7 @@ enum Cmd {
 struct RunArgs {
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    #[arg(long, default_value_t = 128 * 1024)]
+    #[arg(long, default_value_t = 128 * 1024, value_parser = even)]
     num: usize,
     #[arg(long, default_value_t = 16_384)]
     epochs: u64,
@@ -50,7 +50,7 @@ struct RunArgs {
     #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
     mut_rate: f64,
     /// Emit metrics every this many epochs.
-    #[arg(long, default_value_t = 64)]
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
     /// Write metrics as JSONL to this file ('-' = stdout).
     #[arg(long)]
@@ -64,7 +64,7 @@ struct RunArgs {
     /// Directory for raw soup snapshots (for dashboard playback).
     #[arg(long)]
     snapshots: Option<PathBuf>,
-    #[arg(long, default_value_t = 1024)]
+    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_interval: u64,
     /// Only print a final summary line.
     #[arg(short, long)]
@@ -83,7 +83,7 @@ struct SpatialArgs {
     epochs: u64,
     #[arg(long, default_value_t = 1.0 / (256.0 * 16.0))]
     mut_rate: f64,
-    #[arg(long, default_value_t = 64)]
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
     #[arg(long)]
     out: Option<PathBuf>,
@@ -91,7 +91,7 @@ struct SpatialArgs {
     trace: bool,
     #[arg(long)]
     snapshots: Option<PathBuf>,
-    #[arg(long, default_value_t = 1024)]
+    #[arg(long, default_value_t = 1024, value_parser = clap::value_parser!(u64).range(1..))]
     snapshot_interval: u64,
     #[arg(short, long)]
     quiet: bool,
@@ -103,15 +103,15 @@ struct SweepArgs {
     runs: usize,
     #[arg(long, default_value_t = 16_384)]
     epochs: u64,
-    #[arg(long, default_value_t = 64)]
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u64).range(1..))]
     interval: u64,
-    #[arg(long, default_value_t = 256)]
+    #[arg(long, default_value_t = 256, value_parser = even)]
     num: usize,
     #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
     mut_rate: f64,
     /// CSV output path ('-' = stdout).
     #[arg(long, default_value = "-")]
-    out: String,
+    out: PathBuf,
     /// Substrate: bff (default) or subleq.
     #[arg(long, default_value = "bff")]
     backend: String,
@@ -121,7 +121,7 @@ struct SweepArgs {
 struct SelfRepArgs {
     #[arg(long, default_value_t = 0)]
     seed: u64,
-    #[arg(long, default_value_t = 16 * 1024)]
+    #[arg(long, default_value_t = 16 * 1024, value_parser = even)]
     num: usize,
     /// Epoch to evaluate (soup is replayed deterministically up to it).
     #[arg(long, default_value_t = 2_400)]
@@ -157,12 +157,12 @@ fn selfrep(a: SelfRepArgs) {
     for e in 0..a.epoch {
         sim.epoch(e);
     }
-    let soup = sim.soup.clone();
-    let num = a.num;
-    let seed = a.seed;
+    let (soup, num, seed) = (&sim.soup, a.num, a.seed);
+    // The original draws the random partners from the last epoch it ran.
+    let partners = eigenlife::rng::seed_fn(seed, a.epoch.saturating_sub(1));
     let scored: Vec<(usize, u64)> = (0..num)
         .into_par_iter()
-        .map(|i| (i, eigenlife::selfrep::check_self_rep(&soup, i, num, seed)))
+        .map(|i| (i, eigenlife::selfrep::check_self_rep(soup, i, num, partners)))
         .collect();
     let reps: Vec<(usize, u64)> = scored
         .into_iter()
@@ -194,6 +194,7 @@ fn spatial(a: SpatialArgs) {
         radius: 2,
     };
     let mut sim = SpatialSoup::new(cfg);
+    let mut out = a.out.as_deref().map(open);
     if let Some(dir) = &a.snapshots {
         fs::create_dir_all(dir).expect("create snapshots dir");
     }
@@ -203,18 +204,7 @@ fn spatial(a: SpatialArgs) {
         let e = epoch + 1;
         if e % a.interval == 0 {
             let m = metrics::compute(&sim.soup, sim.tokens.as_deref(), e, sim.total_ops);
-            if let Some(p) = &a.out {
-                let mut w: Box<dyn Write> = if p.as_os_str() == "-" {
-                    Box::new(io::stdout())
-                } else {
-                    Box::new(
-                        fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(p)
-                            .expect("open out"),
-                    )
-                };
+            if let Some(w) = out.as_mut() {
                 writeln!(w, "{}", metrics::metrics_to_json(&m, sim.soup_hash())).ok();
             }
             if !a.quiet {
@@ -235,6 +225,33 @@ fn spatial(a: SpatialArgs) {
         "done: {} epochs, {} ops, {:.1}s",
         a.epochs, sim.total_ops, start.elapsed().as_secs_f64()
     );
+}
+
+/// Start a fresh output file, folders included. "-" is standard output.
+fn open(path: &Path) -> Box<dyn Write> {
+    if path.as_os_str() == "-" {
+        return Box::new(io::stdout());
+    }
+    let file = path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .and_then(|()| fs::File::create(path));
+    match file {
+        Ok(f) => Box::new(f),
+        Err(e) => {
+            eprintln!("cannot write {}: {e}", path.display());
+            std::process::exit(1);
+        }
+    }
+}
+
+/// Programs meet in pairs, so a mixed soup needs an even number of them.
+fn even(s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(n) if n > 0 && n % 2 == 0 => Ok(n),
+        Ok(_) => Err("must be even and above zero".into()),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 fn backend(name: &str) -> eigenlife::soup::Backend {
@@ -258,13 +275,7 @@ fn run(a: RunArgs) {
         fs::create_dir_all(dir).expect("create snapshots dir");
     }
 
-    let mut out: Option<Box<dyn Write>> = match &a.out {
-        Some(p) if p.as_os_str() == "-" => Some(Box::new(io::stdout())),
-        Some(p) => Some(Box::new(
-            fs::File::create(p).unwrap_or_else(|e| panic!("cannot create {}: {e}", p.display())),
-        )),
-        None => None,
-    };
+    let mut out = a.out.as_deref().map(open);
 
     let start = Instant::now();
     let mut last_report = Instant::now();
@@ -330,11 +341,7 @@ fn render(tape: &[u8]) -> String {
 }
 
 fn sweep(a: SweepArgs) {
-    let mut sink: Box<dyn Write> = if a.out == "-" {
-        Box::new(io::stdout())
-    } else {
-        Box::new(fs::File::create(&a.out).expect("create sweep out"))
-    };
+    let mut sink = open(&a.out);
     writeln!(sink, "seed,takeover_epoch,final_epoch,final_higher_entropy,final_zero_frac").ok();
 
     let (mut born, mut lasted) = (0usize, 0usize);
