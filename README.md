@@ -85,7 +85,7 @@ target/release/eigenlife sweep --runs 6 --epochs 65536 --interval 512 --grid 240
 ## Faithful to the original
 
 Soups match the [original C++ code](https://github.com/paradigms-of-intelligence/cubff)
-byte for byte, in all 13 languages, mixed or on a grid. On every push,
+byte for byte, in all 13 languages, mixed or on a grid. Before every merge,
 [a test](crates/eigenlife/tests/reference.rs) compares them with fingerprints
 [made by the original](scripts/reference.sh). `self-rep` finds as many replicators in
 a planted soup as the original does. The same seed gives the same soup on any number

@@ -341,9 +341,9 @@ fn say(line: impl Display) {
     put(&mut io::stdout(), line);
 }
 
-/// How it's going, apart from the results.
+/// How it's going, apart from the results. If nobody reads this, the run goes on.
 fn note(line: impl Display) {
-    put(&mut io::stderr(), line);
+    writeln!(io::stderr(), "{line}").ok();
 }
 
 /// Write a line, and stop quietly if nobody reads any further, as in `| head`.
