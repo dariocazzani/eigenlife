@@ -87,12 +87,13 @@ export class Chart {
       make('text', { x: x(v), y: height - 4, 'text-anchor': v ? 'middle' : 'start' }, svg, v.toLocaleString('en'));
     }
     make('line', { class: 'alive', x1: ROOM.left, x2: right, y1: y(ALIVE), y2: y(ALIVE) }, svg);
-    make('text', { class: 'note', x: right + 6, y: y(ALIVE) + 4 }, svg, Math.abs(y(last[1]) - y(ALIVE)) < 14 ? '' : 'alive');
+    make('text', { x: right + 6, y: y(ALIVE) + 4 }, svg, Math.abs(y(last[1]) - y(ALIVE)) < 14 ? '' : 'alive');
 
     for (const e of this.plants) {
+      if (e > maxX) continue; // a link can plant later than now
       make('line', { class: 'plant', x1: x(e), x2: x(e), y1: ROOM.top, y2: base }, svg);
       const nearEnd = x(e) > right - 60;
-      make('text', { class: 'note', x: x(e) + (nearEnd ? -5 : 5), y: ROOM.top + 8, 'text-anchor': nearEnd ? 'end' : 'start' }, svg, 'planted');
+      make('text', { x: x(e) + (nearEnd ? -5 : 5), y: ROOM.top + 8, 'text-anchor': nearEnd ? 'end' : 'start' }, svg, 'planted');
     }
 
     const every = Math.max(1, Math.floor(points.length / (right - ROOM.left)));

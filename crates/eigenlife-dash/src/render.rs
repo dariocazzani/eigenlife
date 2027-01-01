@@ -83,7 +83,7 @@ fn upload(
 }
 
 /// Columns for a soup that has no grid of its own. Three wide by two tall suits
-/// the space both apps give it.
+/// the space it gets.
 pub fn columns(num: usize) -> usize {
     (num as f64 * 1.5).sqrt().ceil() as usize
 }

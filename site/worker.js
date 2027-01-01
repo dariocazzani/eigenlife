@@ -15,7 +15,6 @@ let due = 0;
 let spot = null; // the program being watched, or null for the most common one
 let lineages = null;
 let shown = true; // the page has drawn the last frame
-let wait = 0;
 let nextFrame = 0;
 let nextCount = 0;
 let speed = { since: 0, epochs: 0, value: 0 };
@@ -23,7 +22,11 @@ let scheduled = false;
 
 turn.port1.onmessage = () => {
   scheduled = false;
-  work();
+  try {
+    work();
+  } catch (error) {
+    fail(error);
+  }
 };
 
 function schedule() {
@@ -64,29 +67,36 @@ function work() {
 function frame(force = false) {
   const now = performance.now();
   if (!force && (!shown || now < nextFrame)) return;
+  let soup = null;
   if (force || now >= nextCount) {
     const packed = universe.lineages();
+    soup = universe.soup();
     const end = packed.length - 4;
     const common = new DataView(packed.buffer, packed.byteOffset + end).getUint32(0, true);
     const index = spot ?? common;
     lineages = {
       kin: packed.slice(0, end),
-      focus: { index, chosen: spot !== null, copies: universe.copies(index), replicates: universe.replicates(index) },
+      focus: {
+        index,
+        chosen: spot !== null,
+        program: soup.slice(index * 64, index * 64 + 64),
+        copies: universe.copies(index),
+        replicates: universe.replicates(index),
+      },
     };
     if (now - speed.since > 400) {
       speed = { since: now, epochs: 0, value: (speed.epochs * 1000) / (now - speed.since) };
     }
     nextCount = now + Math.max(200, 6 * (performance.now() - now));
   }
-  const soup = universe.soup();
+  soup ??= universe.soup();
   const kin = lineages.kin.slice();
   postMessage(
     { type: 'frame', id: settings.id, epoch, soup, kin, focus: lineages.focus, speed: running ? speed.value : 0 },
     [soup.buffer, kin.buffer],
   );
   shown = false;
-  wait = Math.max(33, 3 * (performance.now() - now));
-  nextFrame = now + wait;
+  nextFrame = now + Math.max(33, 3 * (performance.now() - now));
 }
 
 const handle = {
@@ -119,9 +129,9 @@ const handle = {
     if (settings.plants.includes(epoch)) return;
     settings.plants.push(epoch);
     postMessage({ type: 'planted', id: settings.id, epoch });
-    if (!running) handle.step();
   },
-  watch({ index }) {
+  watch({ id, index }) {
+    if (id !== settings.id) return; // a click on the soup before this one
     spot = index;
     frame(true);
   },
@@ -130,8 +140,17 @@ const handle = {
   },
 };
 
+function fail(error) {
+  running = false;
+  postMessage({ type: 'trouble', text: String(error?.message ?? error) });
+}
+
 onmessage = async ({ data }) => {
-  await ready;
-  handle[data.type](data);
-  schedule();
+  try {
+    await ready;
+    handle[data.type](data);
+    schedule();
+  } catch (error) {
+    fail(error);
+  }
 };
