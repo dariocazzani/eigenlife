@@ -43,16 +43,10 @@ impl Op {
     }
 }
 
-const LIVE: u8 = 1;
-const OPEN: u8 = 2;
-const CLOSE: u8 = 4;
-
 #[derive(Clone)]
 pub struct Bff {
     ops: [Option<Op>; 256],
     zeros: [bool; 256],
-    /// `LIVE`, `OPEN` and `CLOSE` for each byte.
-    marks: [u8; 256],
     pub heads_on_tape: bool,
 }
 
@@ -61,7 +55,6 @@ impl Bff {
         Bff {
             ops: [None; 256],
             zeros: [false; 256],
-            marks: [0; 256],
             heads_on_tape: false,
         }
     }
@@ -75,11 +68,6 @@ impl Bff {
                 ));
             }
             self.ops[b as usize] = Some(op);
-            self.marks[b as usize] = match op {
-                Op::Open => LIVE | OPEN,
-                Op::Close => LIVE | CLOSE,
-                _ => LIVE,
-            };
         }
         Ok(())
     }
@@ -100,55 +88,26 @@ impl Bff {
         self.zeros[byte as usize]
     }
 
-    /// Bytes that do nothing cost a step each, but are skipped in one go: three
-    /// bitmaps of the tape say where the instructions and brackets are.
+    /// Bytes that do nothing cost a step each.
     pub fn run<T: Tracer>(&self, tape: &mut [u8; TAPE], budget: u32, tracer: &mut T) -> u32 {
-        let (mut live, mut open, mut close) = (0u128, 0u128, 0u128);
-        for (i, &b) in tape.iter().enumerate() {
-            let m = self.marks[b as usize] as u128;
-            live |= (m & 1) << i;
-            open |= (m >> 1 & 1) << i;
-            close |= (m >> 2) << i;
-        }
         const WRAP: usize = TAPE - 1;
         let (mut head0, mut head1, mut pc) = (0, 0, 0);
         if self.heads_on_tape {
             (head0, head1, pc) = (tape[0] as usize & WRAP, tape[1] as usize & WRAP, 2);
         }
-        macro_rules! write {
-            ($at:expr, $value:expr) => {{
-                let (at, value): (usize, u8) = ($at, $value);
-                let (old, new) = (self.marks[tape[at] as usize], self.marks[value as usize]);
-                tape[at] = value;
-                if old | new != 0 {
-                    let (bit, m) = (1u128 << at, new as u128);
-                    live = live & !bit | (m & 1) << at;
-                    open = open & !bit | (m >> 1 & 1) << at;
-                    close = close & !bit | (m >> 2) << at;
-                }
-            }};
-        }
         macro_rules! copy {
             ($to:expr, $from:expr) => {{
-                write!($to, tape[$from]);
+                tape[$to] = tape[$from];
                 tracer.copy($to, $from);
             }};
         }
-        let (mut steps, mut ran) = (0, 0);
-        while steps < budget {
-            let ahead = live >> pc;
-            if ahead == 0 {
-                break; // nothing but data up to the end
-            }
-            let idle = ahead.trailing_zeros();
-            if idle >= budget - steps {
-                break;
-            }
-            steps += idle + 1;
-            ran += 1;
-            pc += idle as usize;
+        let (mut steps, mut idle) = (0, 0);
+        while steps < budget && pc < TAPE {
+            steps += 1;
             let Some(op) = self.ops[tape[pc] as usize] else {
-                unreachable!()
+                idle += 1;
+                pc += 1;
+                continue;
             };
             match op {
                 Op::Dec0 => head0 = head0.wrapping_sub(1) & WRAP,
@@ -157,7 +116,7 @@ impl Bff {
                 Op::Inc1 => head1 = (head1 + 1) & WRAP,
                 Op::Plus | Op::Minus => {
                     let by = if op == Op::Plus { 1 } else { 255 };
-                    write!(head0, tape[head0].wrapping_add(by));
+                    tape[head0] = tape[head0].wrapping_add(by);
                     tracer.edit(head0, tape[head0]);
                 }
                 Op::Copy01 => copy!(head1, head0),
@@ -166,14 +125,18 @@ impl Bff {
                     copy!(head0, head1);
                     head1 = (head1 + 1) & WRAP;
                 }
-                Op::Open if self.is_zero(tape[head0]) => match partner_ahead(open, close, pc) {
-                    Some(at) => pc = at,
-                    None => break,
-                },
-                Op::Close if !self.is_zero(tape[head0]) => match partner_behind(open, close, pc) {
-                    Some(at) => pc = at,
-                    None => break,
-                },
+                Op::Open if self.is_zero(tape[head0]) => {
+                    match self.partner(tape, pc + 1..TAPE, Op::Open, Op::Close) {
+                        Some(at) => pc = at,
+                        None => break,
+                    }
+                }
+                Op::Close if !self.is_zero(tape[head0]) => {
+                    match self.partner(tape, (0..pc).rev(), Op::Close, Op::Open) {
+                        Some(at) => pc = at,
+                        None => break,
+                    }
+                }
                 Op::Skip8 if self.is_zero(tape[head0]) => pc += 8,
                 Op::Back8 if !self.is_zero(tape[head0]) => match pc.checked_sub(8) {
                     Some(at) => pc = at,
@@ -182,52 +145,23 @@ impl Bff {
                 Op::Open | Op::Close | Op::Skip8 | Op::Back8 => {}
             }
             pc += 1;
-            if pc >= TAPE {
-                break;
-            }
         }
-        ran
+        steps - idle
     }
-}
 
-/// The `]` that closes the `[` at `pc`.
-fn partner_ahead(open: u128, close: u128, pc: usize) -> Option<usize> {
-    let mut brackets = if pc + 1 < TAPE {
-        (open | close) & (!0 << (pc + 1))
-    } else {
-        0
-    };
-    let mut depth = 1;
-    while brackets != 0 {
-        let at = brackets.trailing_zeros() as usize;
-        depth = if close >> at & 1 == 1 {
-            depth - 1
-        } else {
-            depth + 1
-        };
-        if depth == 0 {
-            return Some(at);
-        }
-        brackets &= brackets - 1;
+    /// The first bracket on `path` that pairs up with the one before it.
+    fn partner(
+        &self,
+        tape: &[u8; TAPE],
+        mut path: impl Iterator<Item = usize>,
+        from: Op,
+        to: Op,
+    ) -> Option<usize> {
+        let mut depth = 1;
+        path.find(|&at| {
+            let op = self.ops[tape[at] as usize];
+            depth += (op == Some(from)) as i32 - (op == Some(to)) as i32;
+            depth == 0
+        })
     }
-    None
-}
-
-/// The `[` that opens the `]` at `pc`.
-fn partner_behind(open: u128, close: u128, pc: usize) -> Option<usize> {
-    let mut brackets = (open | close) & ((1 << pc) - 1);
-    let mut depth = 1;
-    while brackets != 0 {
-        let at = TAPE - 1 - brackets.leading_zeros() as usize;
-        depth = if open >> at & 1 == 1 {
-            depth - 1
-        } else {
-            depth + 1
-        };
-        if depth == 0 {
-            return Some(at);
-        }
-        brackets &= !(1 << at);
-    }
-    None
 }
