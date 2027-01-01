@@ -50,8 +50,8 @@ partner, and its copies take over the soup.
 | Grid, 240 by 135 programs | 6 soups, 65,536 epochs | 3, alive from epochs 8,192, 25,088 and 57,344 |
 
 These can't be compared with the paper's 40% yet. The paper counts every soup that
-comes alive, and some of ours did and then died out. A rerun that counts both is
-next. An earlier version of this page gave takeover epochs for the mixed soups.
+comes alive, and in a partial rerun three of ours (seeds 8, 16 and 21) came alive
+and had died out by the end. A full rerun that counts both is next. An earlier version of this page gave takeover epochs for the mixed soups.
 Ignore them: the detector also fired on soups that never came alive.
 
 ```sh
@@ -66,7 +66,8 @@ done
 Mixed soups match the [original C++ code](https://github.com/paradigms-of-intelligence/cubff)
 byte for byte. [A test](crates/eigenlife/tests/reference.rs) compares three of them
 with fingerprints made by the original on every push: random BFF, BFF with a
-replicator planted in it, and random rSUBLEQ4. The same seed gives the same soup on
+replicator planted in it, and random rSUBLEQ4. `self-rep` finds as many replicators
+in the planted soup as the original does. The same seed gives the same soup on
 any number of threads.
 
 Two things differ:
@@ -92,7 +93,6 @@ To record a run for Replay, save its metrics and snapshots to the paths the app
 opens by default:
 
 ```sh
-mkdir -p data
 target/release/eigenlife run --num 16384 --epochs 4096 --trace \
   --out data/demo.jsonl --snapshots data/snaps-demo --snapshot-interval 64
 ```
@@ -108,8 +108,8 @@ this folder.
 `soup_hash`.
 
 - `higher_entropy` is the complexity described above.
-- `unique_tokens` (with `--trace`) counts how many distinct original bytes still
-  have copies in the soup. It collapses when one lineage takes over, but it also
+- `unique_tokens` (with `--trace`) counts the distinct bytes left in the soup when
+  copies of the same byte count once. It collapses when one lineage takes over, but it also
   falls slowly in soups that never come alive.
 
 ## Layout

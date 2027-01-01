@@ -16,8 +16,8 @@ use eigenlife_render::{
     MUTED, PRELIFE,
 };
 
-/// Time to spend growing the soup between redraws. A round costs about a hundred
-/// times more once life takes over, so a fixed number of rounds would freeze the page.
+/// Time to spend growing the soup between redraws. Rounds get much slower once life
+/// takes over, so a fixed number of them would freeze the page.
 const FRAME_BUDGET: Duration = Duration::from_millis(30);
 const NUM: usize = 16 * 1024;
 
@@ -93,6 +93,11 @@ impl Settings {
             }))
         }
     }
+}
+
+/// A number field. It changes once typing is done, not at every key.
+fn number<T: egui::emath::Numeric>(value: &mut T) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).update_while_editing(false)
 }
 
 struct App {
@@ -230,15 +235,15 @@ impl eframe::App for App {
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     if self.settings.spatial {
                         ui.label("Grid width");
-                        ui.add(egui::DragValue::new(&mut self.settings.grid_w).speed(1).range(64..=512));
+                        ui.add(number(&mut self.settings.grid_w).speed(1).range(64..=512));
                         ui.label("Grid height");
-                        ui.add(egui::DragValue::new(&mut self.settings.grid_h).speed(1).range(32..=512));
+                        ui.add(number(&mut self.settings.grid_h).speed(1).range(32..=512));
                         ui.label(egui::RichText::new("toroidal wrap").small().color(MUTED));
                         ui.checkbox(&mut self.color_family, "Color by genome");
                     } else {
                         ui.label("Tapes");
                         ui.add(
-                            egui::DragValue::new(&mut self.settings.num)
+                            number(&mut self.settings.num)
                                 .speed(4096)
                                 .range(2048..=131_072),
                         );
@@ -251,10 +256,10 @@ impl eframe::App for App {
                 });
                 egui::Frame::group(ui.style()).show(ui, |ui| {
                     ui.label("Seed");
-                    ui.add(egui::DragValue::new(&mut self.settings.seed).speed(1));
+                    ui.add(number(&mut self.settings.seed).speed(1));
                     ui.label("Mutation rate");
                     ui.add(
-                        egui::DragValue::new(&mut self.settings.mut_rate)
+                        number(&mut self.settings.mut_rate)
                             .speed(0.0000_1)
                             .range(0.0..=0.01),
                     );
@@ -354,9 +359,8 @@ impl eframe::App for App {
             }
         });
 
-        // Wait until a drag or a typed number is finished before starting over.
-        let editing = ctx.input(|i| i.pointer.any_down()) || ctx.wants_keyboard_input();
-        if self.settings != self.active && !editing {
+        // Wait until a drag is finished before starting over.
+        if self.settings != self.active && !ctx.input(|i| i.pointer.any_down()) {
             self.restart();
             ctx.request_repaint();
         }
@@ -399,8 +403,6 @@ impl App {
     fn status(&self, ui: &mut egui::Ui, epoch: u64) {
         if let Some(t) = self.transition.filter(|_| self.alive) {
             ui.colored_label(LIFE, format!("Life emerged at epoch {t:.0}. A self-replicator is taking over the soup — watch it become striped with clones."));
-        } else if self.alive {
-            ui.colored_label(LIFE, format!("Life · epoch {epoch}. A self-replicator is taking over the soup — watch it become striped with clones."));
         } else {
             ui.colored_label(PRELIFE, format!("Pre-life · epoch {epoch}. Random programs interacting; no self-replication yet."));
         }

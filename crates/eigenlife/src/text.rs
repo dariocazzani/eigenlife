@@ -26,10 +26,9 @@ pub fn base64(data: &[u8]) -> String {
 /// The tape rendered with only the BFF alphabet: the op characters present, in
 /// order (inert data bytes dropped). `None` if the tape has no ops at all.
 pub fn bff_view(tape: &[u8]) -> Option<String> {
-    const OPS: &[u8] = b"[]+-.,<>{}";
     let s: String = tape
         .iter()
-        .filter(|b| OPS.contains(b))
+        .filter(|b| crate::lang::OPS.contains(b))
         .map(|b| *b as char)
         .collect();
     if s.is_empty() {
