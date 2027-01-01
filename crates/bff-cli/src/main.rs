@@ -34,6 +34,8 @@ enum Cmd {
     Sweep(SweepArgs),
     /// Run the §2.2 spatial (toroidal, radius-2 neighbourhood) soup.
     Spatial(SpatialArgs),
+    /// Re-run a soup to an epoch and score every program for self-replication.
+    SelfRep(SelfRepArgs),
 }
 
 #[derive(clap::Args)]
@@ -115,12 +117,69 @@ struct SweepArgs {
     backend: String,
 }
 
+#[derive(clap::Args)]
+struct SelfRepArgs {
+    #[arg(long, default_value_t = 0)]
+    seed: u64,
+    #[arg(long, default_value_t = 16 * 1024)]
+    num: usize,
+    /// Epoch to evaluate (soup is replayed deterministically up to it).
+    #[arg(long, default_value_t = 2_400)]
+    epoch: u64,
+    #[arg(long, default_value_t = DEFAULT_MUTATION_PROB)]
+    mut_rate: f64,
+    /// Print up to this many replicators (0 = all).
+    #[arg(long, default_value_t = 8)]
+    show: usize,
+}
+
 fn main() {
     match Cli::parse().cmd {
         Cmd::Run(a) => run(a),
         Cmd::RunSingle { program, steps } => run_single(&program, steps),
         Cmd::Sweep(a) => sweep(a),
         Cmd::Spatial(a) => spatial(a),
+        Cmd::SelfRep(a) => selfrep(a),
+    }
+}
+
+fn selfrep(a: SelfRepArgs) {
+    use rayon::prelude::*;
+    let cfg = Config {
+        num_programs: a.num,
+        seed: a.seed,
+        mutation_prob: soup::mutation_prob_from_f64(a.mut_rate),
+        step_budget: lang::STEP_BUDGET,
+        trace: false,
+        backend: bff_core::soup::Backend::Bff,
+    };
+    let mut sim = Soup::new(cfg);
+    for e in 0..a.epoch {
+        sim.epoch(e);
+    }
+    let soup = sim.soup.clone();
+    let num = a.num;
+    let seed = a.seed;
+    let scored: Vec<(usize, u64)> = (0..num)
+        .into_par_iter()
+        .map(|i| (i, bff_core::selfrep::check_self_rep(&soup, i, num, seed)))
+        .collect();
+    let reps: Vec<(usize, u64)> = scored
+        .into_iter()
+        .filter(|(_, s)| *s >= bff_core::selfrep::K_SELFREP_THRESHOLD)
+        .collect();
+    println!(
+        "epoch {} (seed {}): {}/{} programs self-replicate (score >= {})",
+        a.epoch, seed, reps.len(), num, bff_core::selfrep::K_SELFREP_THRESHOLD
+    );
+    let lim = if a.show == 0 { reps.len() } else { a.show.min(reps.len()) };
+    for &(i, s) in reps.iter().take(lim) {
+        let tape = &soup[i * PROG_LEN..(i + 1) * PROG_LEN];
+        let view = bff_core::text::bff_view(tape).unwrap_or_default();
+        println!(
+            "  [{i}] score={s}  bff={view}  b64={}",
+            bff_core::text::base64(tape)
+        );
     }
 }
 
