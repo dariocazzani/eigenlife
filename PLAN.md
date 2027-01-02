@@ -15,7 +15,7 @@ Every step below ends with something you can use, and nothing that works today s
 The engine has four places to plug something in:
 
 - **Language:** what each byte does.
-- **World:** who meets whom.
+- **World:** who meets whom. So far you can only pick one that the paper uses.
 - **Physics:** what limits a run and what goes wrong in it, such as step limits, mutation and noise.
 - **Probes:** what gets measured.
 
@@ -59,11 +59,11 @@ It has to keep three promises, and a test holds it to each:
 
 This comes before the paper's results because a project outside this repo is waiting for it, and because those results mostly take computer time.
 
-- [ ] Open up the meeting. Your own function decides how two programs run, and knows where they are and what they contain.
-- [ ] Let programs carry something of your own from one meeting to the next, such as an energy budget.
+- [x] Open up the meeting. Your own function decides how two programs run, and knows where they are and what they contain.
+- [x] Let programs carry something of your own from one meeting to the next, such as an energy budget.
 - [ ] Settle the interface once two real users have shaped it: that project, and the paper's results in step 4.
-- [ ] Write a short guide with one runnable example per plug point, built before every merge so it can't go stale.
-- [ ] Release version 0.1 with a changelog.
+- [x] Write a short guide with four runnable examples, built before every merge so it can't go stale.
+- [ ] Release version 0.3 with a changelog. The tags up to 0.2 are from before the rename and have no such library.
 
 **Done when** a separate project runs its experiments without touching the engine.
 

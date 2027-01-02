@@ -1,21 +1,4 @@
-//! Eigenlife grows self-replicating programs from random bytes.
-//!
-//! ```
-//! use eigenlife::{Config, Language, Soup, World};
-//!
-//! let mut soup = Soup::new(Config {
-//!     world: World::Grid { width: 32, height: 16 },
-//!     language: Language::named("bff_noheads_4bit").unwrap(),
-//!     ..Config::default()
-//! });
-//! for _ in 0..10 {
-//!     soup.step();
-//! }
-//! println!("complexity {:.2}", soup.measure().complexity);
-//! ```
-//!
-//! Soups match the original "Computational Life" code (arXiv 2406.19108,
-//! `paradigms-of-intelligence/cubff`) byte for byte; `tests/reference.rs` checks it.
+#![doc = include_str!("../README.md")]
 
 mod bff;
 mod forth;

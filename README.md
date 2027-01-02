@@ -14,9 +14,9 @@
 
 Eigenlife is an engine for computational life, written in Rust. It starts by
 reproducing *Computational Life: How Well-formed, Self-replicating Programs Emerge
-from Simple Interaction* (Agüera y Arcas et al., arXiv 2406.19108), and it is
-growing into a small library that other projects can build on. [PLAN.md](PLAN.md)
-says where it is going and what is done.
+from Simple Interaction* (Agüera y Arcas et al., arXiv 2406.19108), and other projects
+can [build on it](#build-on-it). [PLAN.md](PLAN.md) says where it is going and what is
+done.
 
 ## What you are looking at
 
@@ -109,6 +109,19 @@ target/release/eigenlife run-single '[[{.>]-]'                    # what does th
 Building the page needs `wasm-bindgen` 0.2.130. You only need `env.sh` if you keep the
 Rust toolchain inside this folder.
 
+## Build on it
+
+Eigenlife is also a library, and what happens when two programs meet can be a function of
+yours:
+
+```rust
+soup.step_with(|pair| my_language(pair.tape));
+```
+
+[The guide](crates/eigenlife) is short and has four small examples. In one, a language with
+a single instruction comes alive within 20 epochs. In another, life takes over the rich half
+of a grid and stops where the poor half begins.
+
 ## Metrics
 
 `run --out` writes one JSON line per measurement: `epoch`, `brotli_size`,
@@ -116,15 +129,15 @@ Rust toolchain inside this folder.
 `soup_hash`.
 
 - `higher_entropy` is the complexity described above.
-- `unique_tokens` (with `--trace`) counts the distinct bytes left in the soup when
-  copies of the same byte count once. It collapses when one family takes over, but it
-  also falls slowly in soups that never come alive. It can't follow bytes that travel
-  over Forth's stack or through SUBLEQ's subtractions.
+- `unique_tokens` (with `--trace`) counts the bytes in the soup if all copies of a byte
+  count as one. It collapses when one family takes over, but it also falls slowly in
+  soups that never come alive. It can't follow bytes that travel over Forth's stack or
+  through SUBLEQ's subtractions.
 
 ## Layout
 
 ```
-crates/eigenlife         the engine: languages, soups, metrics
+crates/eigenlife         the engine, a library with a guide and examples
 crates/eigenlife-cli     the `eigenlife` command
 crates/eigenlife-wasm    the engine, for the page
 site                     the page: plain HTML, CSS and JavaScript (only the engine is built)
