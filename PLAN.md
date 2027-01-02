@@ -15,7 +15,7 @@ Every step below ends with something you can use, and nothing that works today s
 The engine has four places to plug something in:
 
 - **Language:** what each byte does.
-- **World:** who meets whom.
+- **World:** who meets whom. So far you can only pick one that the paper uses.
 - **Physics:** what limits a run and what goes wrong in it, such as step limits, mutation and noise.
 - **Probes:** what gets measured.
 
@@ -53,7 +53,21 @@ It has to keep three promises, and a test holds it to each:
 
 **Done when** 13 of 13 languages match byte for byte and the old engine is deleted.
 
-## Step 3: the paper
+## Step 3: the library
+
+**You can use:** Eigenlife as a dependency, with your own rules in about 30 lines.
+
+This comes before the paper's results because a project outside this repo is waiting for it, and because those results mostly take computer time.
+
+- [x] Open up the meeting. Your own function decides how two programs run, and knows where they are and what they contain.
+- [x] Let programs carry something of your own from one meeting to the next, such as an energy budget.
+- [ ] Settle the interface once two real users have shaped it: that project, and the paper's results in step 4.
+- [x] Write a short guide with four runnable examples, built before every merge so it can't go stale.
+- [ ] Release version 0.3 with a changelog. The tags up to 0.2 are from before the rename and have no such library.
+
+**Done when** a separate project runs its experiments without touching the engine.
+
+## Step 4: the paper
 
 **You can use:** one command per result, and a results page that fills up as runs finish.
 
@@ -68,20 +82,11 @@ It has to keep three promises, and a test holds it to each:
 | Forth (Section 3.1) | one-byte replicators first, then whole programs |
 | SUBLEQ (Section 3.2) | nothing appears, but a planted replicator takes over |
 
-- [ ] Add `eigenlife reproduce <result>`. It can be stopped and resumed, and prints the paper's number next to ours.
-- [ ] Use 100 soups per setting where the paper used 1,000. That pins a rate down to about ±10 points, and more soups can be added later.
+- [ ] Teach `sweep` the three things it lacks: planting replicators, keeping the pairings fixed, and picking up where it stopped.
+- [ ] Use 100 soups per setting where the paper used 1,000. That pins a rate down to about ±10 points and takes about 2 hours per setting on a laptop. More soups can be added later.
+- [ ] Put every result on one page, next to the paper's number and the command that made it.
 
 **Done when** every row has our number, its uncertainty and the command that made it. The Z80, the 8080 and single long tapes wait, because each needs a different engine.
-
-## Step 4: the library
-
-**You can use:** Eigenlife as a dependency, with your own language, world, physics or probe in about 30 lines.
-
-- [ ] Settle the four plug points once two real users have shaped them: the paper, and an experiment that lives outside this repo.
-- [ ] Write a short guide with one runnable example per plug point, built before every merge so it can't go stale.
-- [ ] Release version 0.1 with a changelog.
-
-**Done when** a separate project uses all four without touching the engine.
 
 ## Step 5: the playground
 
@@ -111,4 +116,4 @@ Started early, because the old apps were hard to use.
 
 ## Parked
 
-Energy budgets, evolving instruction sets, GPU support, the Z80 and long tapes. Each one waits until a step above needs it or a project asks for it.
+Evolving instruction sets, GPU support, the Z80 and long tapes. Each one waits until a step above needs it or a project asks for it.

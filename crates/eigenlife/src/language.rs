@@ -177,15 +177,21 @@ impl Language {
         Ok(language)
     }
 
-    /// Run two joined programs for at most `budget` steps. Returns how many
+    /// Run two joined programs for at most `steps` steps. Returns how many
     /// instructions ran, not counting bytes that do nothing.
     #[inline]
-    pub fn run<T: Tracer>(&self, tape: &mut [u8; TAPE], budget: u32, tracer: &mut T) -> u32 {
+    pub fn run(&self, tape: &mut [u8; TAPE], steps: u32) -> u32 {
+        self.run_traced(tape, steps, &mut ())
+    }
+
+    /// The same, while watching which bytes move where.
+    #[inline]
+    pub fn run_traced<T: Tracer>(&self, tape: &mut [u8; TAPE], steps: u32, tracer: &mut T) -> u32 {
         match &self.kind {
-            Kind::Bff(l) => l.run(tape, budget, tracer),
-            Kind::Forth(l) => l.run(tape, budget, tracer),
-            Kind::Subleq { relative: true } => subleq::relative(tape, budget, tracer),
-            Kind::Subleq { relative: false } => subleq::absolute(tape, budget, tracer),
+            Kind::Bff(l) => l.run(tape, steps, tracer),
+            Kind::Forth(l) => l.run(tape, steps, tracer),
+            Kind::Subleq { relative: true } => subleq::relative(tape, steps, tracer),
+            Kind::Subleq { relative: false } => subleq::absolute(tape, steps, tracer),
         }
     }
 

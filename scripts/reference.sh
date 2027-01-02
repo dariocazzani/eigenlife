@@ -41,4 +41,6 @@ for lang in "$src"/*.cu; do
 done
 grow "bff_noheads, planted" --lang bff_noheads --seed 22 --initial_program "$replicator" --eval_selfrep
 echo "  replicators in it: $(sed -n 's/^65,.*,//p' out/log)"
+grow "bff_noheads_4bit" --lang bff_noheads_4bit --seed 10248 --eval_selfrep
+echo "  replicators in it after 129 epochs: $(sed -n 's/^129,.*,//p' out/log)"
 rm -rf "$work"

@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use clap::{Args, Parser, Subcommand};
 
+use eigenlife::trace::Tokens;
 use eigenlife::{Config, Language, Metrics, Soup, World, MUTATION, PROGRAM, TAPE};
 
 #[derive(Parser)]
@@ -61,7 +62,7 @@ struct Universe {
 }
 
 impl Universe {
-    fn soup(&self, seed: u64, trace: bool) -> Soup {
+    fn soup(&self, seed: u64) -> Soup {
         let world = self.grid.unwrap_or(World::Mixed { programs: self.num });
         if world.programs() == 0 || world.programs() % 2 == 1 {
             fail("programs meet in pairs, so there must be an even number of them");
@@ -72,7 +73,6 @@ impl Universe {
             language,
             seed,
             mutation: self.mut_rate,
-            trace,
             ..Config::default()
         })
     }
@@ -92,8 +92,8 @@ struct Run {
     /// Write one JSON line per measurement to this file ("-" for the screen).
     #[arg(long)]
     out: Option<PathBuf>,
-    /// Follow bytes as they are copied, and count how many origins are left. Forth's
-    /// stack and SUBLEQ's subtractions end the trail.
+    /// Follow bytes as they are copied, and count how many are left if all copies of a
+    /// byte count as one. Forth's stack and SUBLEQ's subtractions end the trail.
     #[arg(long)]
     trace: bool,
     /// Save the soup to this folder now and then: all programs, 64 bytes each.
@@ -157,7 +157,8 @@ fn main() {
 }
 
 fn run(a: Run) {
-    let mut soup = a.universe.soup(a.seed, a.trace);
+    let mut soup = a.universe.soup(a.seed);
+    let mut tokens = a.trace.then(|| Tokens::new(&soup));
     let mut out = a.out.as_deref().map(open);
     if let Some(dir) = &a.snapshots {
         fs::create_dir_all(dir)
@@ -166,12 +167,16 @@ fn run(a: Run) {
     let start = Instant::now();
     let (mut last, mut last_ops) = (start, 0);
     while soup.epoch < a.epochs {
-        soup.step();
+        match &mut tokens {
+            Some(tokens) => tokens.step(&mut soup),
+            None => soup.step(),
+        }
         let epoch = soup.epoch;
         if epoch.is_multiple_of(a.interval) && (out.is_some() || !a.quiet) {
             let m = soup.measure();
+            let origins = tokens.as_ref().map(Tokens::unique);
             if let Some(out) = &mut out {
-                put(out, json(&soup, &m));
+                put(out, json(&soup, &m, origins));
             }
             if !a.quiet {
                 let speed = (soup.ops - last_ops) as f64 / last.elapsed().as_secs_f64() / 1e6;
@@ -179,7 +184,7 @@ fn run(a: Run) {
                     "epoch {epoch:>7}  complexity {:>6.3}  zeros {:>5.1}%{}  {speed:>7.0} M instructions/s",
                     m.complexity,
                     m.zeros * 100.0,
-                    m.unique_tokens.map_or(String::new(), |t| format!("  origins {t}")),
+                    origins.map_or(String::new(), |n| format!("  tokens {n}")),
                 ));
                 (last, last_ops) = (Instant::now(), soup.ops);
             }
@@ -190,7 +195,7 @@ fn run(a: Run) {
             .filter(|_| epoch.is_multiple_of(a.snapshot_interval))
         {
             let path = dir.join(format!("{epoch:09}.bin"));
-            fs::write(&path, &soup.bytes)
+            fs::write(&path, soup.programs.as_flattened())
                 .unwrap_or_else(|e| fail(format!("cannot write {}: {e}", path.display())));
         }
     }
@@ -203,8 +208,8 @@ fn run(a: Run) {
 }
 
 /// The names the original's logs use, so results can be compared.
-fn json(soup: &Soup, m: &Metrics) -> String {
-    let bits = m.compressed as f64 * 8.0 / soup.bytes.len() as f64;
+fn json(soup: &Soup, m: &Metrics, origins: Option<usize>) -> String {
+    let bits = m.compressed as f64 * 8.0 / (soup.programs.len() * PROGRAM) as f64;
     format!(
         "{{\"epoch\":{},\"brotli_size\":{},\"brotli_bpb\":{bits:.6},\"h0\":{:.6},\"higher_entropy\":{:.6},\
          \"zero_frac\":{:.6},\"unique_tokens\":{},\"ops\":{},\"soup_hash\":{}}}",
@@ -213,7 +218,7 @@ fn json(soup: &Soup, m: &Metrics) -> String {
         m.entropy,
         m.complexity,
         m.zeros,
-        m.unique_tokens.map_or("null".into(), |t| t.to_string()),
+        origins.map_or("null".into(), |n| n.to_string()),
         soup.ops,
         soup.fingerprint(),
     )
@@ -227,7 +232,7 @@ fn sweep(a: Sweep) {
     );
     let (mut born, mut lasted) = (0, 0);
     for seed in 0..a.runs {
-        let mut soup = a.universe.soup(seed, false);
+        let mut soup = a.universe.soup(seed);
         let mut takeover = None;
         let mut last = Metrics::default();
         while soup.epoch < a.epochs {
@@ -258,12 +263,15 @@ fn sweep(a: Sweep) {
 }
 
 fn self_rep(a: SelfRep) {
-    let mut soup = a.universe.soup(a.seed, false);
+    let mut soup = a.universe.soup(a.seed);
     while soup.epoch < a.epoch {
         soup.step();
     }
-    let (language, n) = (&soup.config.language, soup.programs());
-    let found = soup.replicators();
+    let Config {
+        language, steps, ..
+    } = &soup.config;
+    let n = soup.programs.len();
+    let found = soup.replicators(|tape| language.run(tape, *steps));
     say(format!(
         "epoch {} (seed {}): {} of {n} programs copy themselves",
         a.epoch,
@@ -271,7 +279,7 @@ fn self_rep(a: SelfRep) {
         found.len()
     ));
     for &(i, score) in found.iter().take(if a.show == 0 { n } else { a.show }) {
-        let program = &soup.bytes[i * PROGRAM..][..PROGRAM];
+        let program = &soup.programs[i];
         let code: String = program.iter().filter_map(|&b| language.symbol(b)).collect();
         say(format!(
             "  [{i}] score {score}  {code}\n    {}",
@@ -291,7 +299,7 @@ fn run_single(program: &str, language: &Language, steps: u32) {
             .join(" | ")
     };
     say(format!("before: {}", show(&tape)));
-    let ran = language.run(&mut tape, steps, &mut ());
+    let ran = language.run(&mut tape, steps);
     say(format!("after:  {}", show(&tape)));
     say(format!("{ran} instructions ran"));
 }

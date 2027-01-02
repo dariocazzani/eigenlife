@@ -77,14 +77,14 @@ impl Universe {
         let key = seed_fn(self.0.config.seed, self.0.epoch ^ u64::MAX);
         let program = self.0.config.language.replicator(key).unwrap();
         for k in 0..PLANTED {
-            let at = (splitmix64(key ^ (1000 + k)) % self.0.programs() as u64) as usize * PROGRAM;
-            self.0.bytes[at..at + PROGRAM].copy_from_slice(&program);
+            let at = splitmix64(key ^ (1000 + k)) % self.0.programs.len() as u64;
+            self.0.programs[at as usize] = program;
         }
     }
 
     /// All programs, 64 bytes each.
     pub fn soup(&self) -> Vec<u8> {
-        self.0.bytes.clone()
+        self.0.programs.as_flattened().to_vec()
     }
 
     /// The paper's complexity. From 1 up, the soup counts as alive.
@@ -106,7 +106,7 @@ impl Universe {
             own.into_iter().map(number)
         };
         let mut spread: HashMap<u64, u32> = HashMap::new();
-        for program in self.programs() {
+        for program in &self.0.programs {
             pieces(program).for_each(|piece| *spread.entry(piece).or_default() += 1);
         }
         // Next to a large family, small ones are noise.
@@ -116,7 +116,7 @@ impl Universe {
             .map_or(FAMILY, |most| FAMILY.max(most / 64));
 
         let (mut out, mut ranking) = (Vec::new(), Vec::new());
-        for (i, program) in self.programs().enumerate() {
+        for (i, program) in self.0.programs.iter().enumerate() {
             let (mut branch, mut shared) = (None, 0);
             for piece in pieces(program) {
                 let count = spread[&piece];
@@ -144,13 +144,14 @@ impl Universe {
 
     /// How many other programs have a piece in common with this one.
     pub fn relatives(&self, index: usize) -> usize {
-        let mut own: Vec<u64> = varied(self.program(index)).map(number).collect();
+        let mut own: Vec<u64> = varied(&self.0.programs[index]).map(number).collect();
         own.sort_unstable();
-        let related = |p: &&[u8]| {
+        let related = |p: &&[u8; PROGRAM]| {
             p.windows(PIECE)
                 .any(|piece| own.binary_search(&number(bytes(piece))).is_ok())
         };
-        self.programs().filter(related).count().saturating_sub(1)
+        let related = self.0.programs.iter().filter(related);
+        related.count().saturating_sub(1)
     }
 
     /// Does this program copy itself onto random partners?
@@ -161,17 +162,8 @@ impl Universe {
             steps,
             ..
         } = &self.0.config;
-        selfrep::score(language, self.program(index), *seed, *steps) >= selfrep::REPLICATES
-    }
-}
-
-impl Universe {
-    fn programs(&self) -> impl Iterator<Item = &[u8]> {
-        self.0.bytes.chunks(PROGRAM)
-    }
-
-    fn program(&self, index: usize) -> &[u8] {
-        &self.0.bytes[index * PROGRAM..][..PROGRAM]
+        let program = &self.0.programs[index];
+        selfrep::score(program, *seed, |tape| language.run(tape, *steps)) >= selfrep::REPLICATES
     }
 }
 
@@ -222,12 +214,12 @@ mod tests {
         let typical = u32::from_le_bytes(typical.try_into().unwrap()) as usize;
         assert!(u.replicates(typical), "{language}");
         assert!(
-            u.relatives(typical) > u.0.programs() / 4,
+            u.relatives(typical) > u.0.programs.len() / 4,
             "{language}: {} relatives",
             u.relatives(typical)
         );
         assert!(
-            colors.iter().filter(|c| **c > 0).count() > u.0.programs() / 2,
+            colors.iter().filter(|c| **c > 0).count() > u.0.programs.len() / 2,
             "{language}"
         );
     }
