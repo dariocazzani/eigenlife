@@ -7,7 +7,6 @@
 use rayon::prelude::*;
 
 use crate::rng::{seed_fn, splitmix64};
-use crate::trace::{self, Tracer};
 use crate::{Language, PROGRAM, TAPE};
 
 /// Who can meet whom.
@@ -33,14 +32,13 @@ impl World {
 #[derive(Clone)]
 pub struct Config {
     pub world: World,
+    /// What [`Soup::step`] runs programs in. A rule of your own decides for itself.
     pub language: Language,
     pub seed: u64,
     /// The chance that a byte is replaced by a random one, per epoch.
     pub mutation: f64,
-    /// The most steps a pair may run for.
+    /// The most steps a pair may run for in [`Soup::step`].
     pub steps: u32,
-    /// Follow where bytes come from (see [`crate::trace`]).
-    pub trace: bool,
 }
 
 /// The paper's default, about 0.024%.
@@ -55,119 +53,119 @@ impl Default for Config {
             seed: 0,
             mutation: MUTATION,
             steps: 1 << 13,
-            trace: false,
         }
     }
 }
 
+/// Nothing is hidden. Save these four and you can carry on later. Clone them and you
+/// can try two futures.
+#[derive(Clone)]
 pub struct Soup {
     pub config: Config,
     /// Epochs run so far.
     pub epoch: u64,
     /// Instructions run so far.
     pub ops: u64,
-    /// All programs, one after the other.
-    pub bytes: Vec<u8>,
-    /// A tracer token for every byte, if asked for. Whoever writes to `bytes` has to
-    /// keep these up to date.
-    pub tokens: Option<Vec<u64>>,
-    /// Room for the pairs while they run, and for their tokens.
-    tapes: Vec<[u8; TAPE]>,
-    tagged: Vec<[u64; TAPE]>,
+    pub programs: Vec<[u8; PROGRAM]>,
+}
+
+/// Two programs that meet.
+pub struct Meeting<'a, S = ()> {
+    /// Where the two are in [`Soup::programs`]. A grid is numbered row by row.
+    pub places: [usize; 2],
+    /// Their bytes, joined. Both take back what a rule leaves here.
+    pub tape: &'a mut [u8; TAPE],
+    /// A random number for this meeting, should a rule need one. The same seed gives the
+    /// same numbers. [`crate::rng::splitmix64`] makes more of them out of it.
+    pub random: u64,
+    /// What you keep about each of them (see [`Soup::step_with_state`]).
+    pub state: [&'a mut S; 2],
 }
 
 impl Soup {
     pub fn new(config: Config) -> Self {
-        let programs = config.world.programs();
+        let n = config.world.programs();
         assert!(
-            programs > 0 && programs.is_multiple_of(2),
+            n > 0 && n.is_multiple_of(2),
             "programs meet in pairs, so there must be an even number of them"
         );
-        let base = (programs as u64 * PROGRAM as u64).wrapping_mul(seed_fn(config.seed, 0));
-        let bytes: Vec<u8> = (0..(programs * PROGRAM) as u64)
-            .map(|i| splitmix64(base.wrapping_add(i)) as u8)
-            .collect();
-        let tokens = config.trace.then(|| {
-            bytes
-                .iter()
-                .enumerate()
-                .map(|(i, &b)| trace::token(trace::START, i as u64, b))
-                .collect()
-        });
+        let base = (n as u64 * PROGRAM as u64).wrapping_mul(seed_fn(config.seed, 0));
+        let byte = |i: usize| splitmix64(base.wrapping_add(i as u64)) as u8;
         Soup {
+            programs: (0..n)
+                .map(|p| std::array::from_fn(|i| byte(p * PROGRAM + i)))
+                .collect(),
             epoch: 0,
             ops: 0,
-            tapes: vec![[0; TAPE]; programs / 2],
-            tagged: Vec::new(),
-            bytes,
-            tokens,
             config,
         }
     }
 
-    pub fn programs(&self) -> usize {
-        self.config.world.programs()
+    /// Run one epoch: programs mutate, pair up, run joined together and part again.
+    #[track_caller]
+    pub fn step(&mut self) {
+        let Config {
+            language, steps, ..
+        } = self.config.clone();
+        self.step_with(|pair| language.run(pair.tape, steps));
     }
 
-    /// Run one epoch: every pair mutates, runs and parts again.
-    pub fn step(&mut self) {
-        let (order, meetings) = self.pair_up();
-        let key = seed_fn(self.config.seed, self.epoch).wrapping_mul(self.programs() as u64);
-        let Soup {
-            config,
-            epoch,
-            bytes,
-            tokens,
-            tapes,
-            tagged,
-            ..
-        } = self;
-        let chance = (config.mutation * (1u64 << 30) as f64).round() as u64;
-        let epoch = *epoch;
-        let pair = |k: usize| [order[2 * k] as usize, order[2 * k + 1] as usize];
+    /// Run one epoch by a rule of your own. It gets every two programs that meet, does
+    /// what it likes with their bytes, and returns how many instructions ran, which only
+    /// [`Soup::ops`] keeps track of.
+    ///
+    /// Meetings happen side by side, in no particular order. So that a seed always gives
+    /// the same soup, a rule should depend on nothing but the meeting and things that
+    /// stay as they are for the whole epoch.
+    #[track_caller]
+    pub fn step_with(&mut self, rule: impl Fn(Meeting) -> u32 + Sync) {
+        self.step_with_state(&mut vec![(); self.programs.len()], rule);
+    }
 
-        self.ops += if let Some(tokens) = tokens {
-            tagged.resize(tapes.len(), [0; TAPE]);
-            let (from, tags) = (&*bytes, &*tokens);
-            let ops = tapes
-                .par_iter_mut()
-                .zip(tagged.par_iter_mut())
-                .enumerate()
-                .map(|(k, (tape, tag))| {
-                    gather(from, pair(k), tape);
-                    gather(tags, pair(k), tag);
-                    mutate(tape, key.wrapping_add(k as u64), chance, |i, byte| {
-                        let position = pair(k)[i / PROGRAM] * PROGRAM + i % PROGRAM;
-                        tag[i] = trace::token(epoch, position as u64, byte);
-                    });
-                    meet(config, k < meetings, tape, tag)
-                });
-            let ops = ops.sum::<u64>();
-            tagged
-                .iter()
-                .enumerate()
-                .for_each(|(k, tag)| scatter(tokens, pair(k), tag));
-            ops
-        } else {
-            let from = &*bytes;
-            let ops = tapes.par_iter_mut().enumerate().map(|(k, tape)| {
-                gather(from, pair(k), tape);
-                mutate(tape, key.wrapping_add(k as u64), chance, |_, _| {});
-                meet(config, k < meetings, tape, &mut ())
-            });
-            ops.sum::<u64>()
-        };
-        tapes
-            .iter()
+    /// The same, with something of your own for every program, such as its energy. A
+    /// rule can read and change what belongs to the two that meet.
+    #[track_caller]
+    pub fn step_with_state<S: Send>(
+        &mut self,
+        state: &mut [S],
+        rule: impl Fn(Meeting<S>) -> u32 + Sync,
+    ) {
+        let n = self.programs.len();
+        let world = self.config.world.programs();
+        assert_eq!(n, world, "programs in the soup, and in its world");
+        assert_eq!(n, state.len(), "programs in the soup, and states for them");
+        let (order, meetings) = self.pair_up();
+        let now = seed_fn(self.config.seed, self.epoch);
+        let chance = (self.config.mutation * (1u64 << 30) as f64).round() as u64;
+        let ops = two_by_two(self.programs.iter_mut().zip(state), &order)
+            .into_par_iter()
             .enumerate()
-            .for_each(|(k, tape)| scatter(bytes, pair(k), tape));
+            .map(|(k, [(a, mine), (b, theirs)])| {
+                let pair = [a, b];
+                let mut tape = join(&pair);
+                let key = now.wrapping_mul(n as u64).wrapping_add(k as u64);
+                mutate(&mut tape, key, chance);
+                let mut ran = 0;
+                if k < meetings {
+                    let places = [order[2 * k] as usize, order[2 * k + 1] as usize];
+                    ran = rule(Meeting {
+                        places,
+                        tape: &mut tape,
+                        random: seed_fn(now, places[0] as u64),
+                        state: [mine, theirs],
+                    });
+                }
+                part(&tape, pair);
+                ran as u64
+            });
+        self.ops += ops.sum::<u64>();
         self.epoch += 1;
     }
 
     /// Programs two by two, and how many of these pairs meet. The rest only mutate.
     fn pair_up(&self) -> (Vec<u32>, usize) {
         let (seed, epoch) = (self.config.seed, self.epoch);
-        let queue = shuffled(self.programs(), seed, epoch);
+        let queue = shuffled(self.programs.len(), seed, epoch);
         let World::Grid { width, height } = self.config.world else {
             let pairs = queue.len() / 2;
             return (queue, pairs);
@@ -189,7 +187,8 @@ impl Soup {
 
     /// FNV-1a, to compare soups.
     pub fn fingerprint(&self) -> u64 {
-        self.bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
+        let bytes = self.programs.as_flattened().iter();
+        bytes.fold(0xcbf2_9ce4_8422_2325, |h, &b| {
             (h ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3)
         })
     }
@@ -217,19 +216,28 @@ fn neighbour(width: usize, height: usize, me: usize, pick: u64) -> usize {
     (top + k / across) * width + left + k % across
 }
 
-fn gather<T: Copy>(soup: &[T], pair: [usize; 2], tape: &mut [T; TAPE]) {
-    for (half, program) in pair.into_iter().enumerate() {
-        tape[half * PROGRAM..][..PROGRAM].copy_from_slice(&soup[program * PROGRAM..][..PROGRAM]);
-    }
+/// Hand out the items pair by pair.
+fn two_by_two<T>(items: impl Iterator<Item = T>, order: &[u32]) -> Vec<[T; 2]> {
+    let mut items: Vec<Option<T>> = items.map(Some).collect();
+    let mut take = |i: u32| items[i as usize].take().unwrap();
+    let (pairs, _) = order.as_chunks();
+    pairs.iter().map(|pair| pair.map(&mut take)).collect()
 }
 
-fn scatter<T: Copy>(soup: &mut [T], pair: [usize; 2], tape: &[T; TAPE]) {
-    for (half, program) in pair.into_iter().enumerate() {
-        soup[program * PROGRAM..][..PROGRAM].copy_from_slice(&tape[half * PROGRAM..][..PROGRAM]);
-    }
+/// Put two programs on one tape, or what belongs to their bytes.
+pub(crate) fn join<T: Copy + Default>(pair: &[&mut [T; PROGRAM]; 2]) -> [T; TAPE] {
+    let mut tape = [T::default(); TAPE];
+    tape[..PROGRAM].copy_from_slice(pair[0]);
+    tape[PROGRAM..].copy_from_slice(pair[1]);
+    tape
 }
 
-fn mutate(tape: &mut [u8; TAPE], key: u64, chance: u64, mut changed: impl FnMut(usize, u8)) {
+pub(crate) fn part<T: Copy>(tape: &[T; TAPE], pair: [&mut [T; PROGRAM]; 2]) {
+    pair[0].copy_from_slice(&tape[..PROGRAM]);
+    pair[1].copy_from_slice(&tape[PROGRAM..]);
+}
+
+fn mutate(tape: &mut [u8; TAPE], key: u64, chance: u64) {
     if chance == 0 {
         return;
     }
@@ -238,21 +246,14 @@ fn mutate(tape: &mut [u8; TAPE], key: u64, chance: u64, mut changed: impl FnMut(
         let draw = splitmix64(base.wrapping_add(i as u64));
         if (draw >> 8) & ((1 << 30) - 1) < chance {
             *byte = draw as u8;
-            changed(i, *byte);
         }
-    }
-}
-
-fn meet<T: Tracer>(config: &Config, meets: bool, tape: &mut [u8; TAPE], tracer: &mut T) -> u64 {
-    if meets {
-        config.language.run(tape, config.steps, tracer) as u64
-    } else {
-        0
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
@@ -270,75 +271,96 @@ mod tests {
         }
     }
 
+    const WORLDS: [World; 2] = [
+        World::Mixed { programs: 512 },
+        World::Grid {
+            width: 32,
+            height: 16,
+        },
+    ];
+
+    fn soup(world: World) -> Soup {
+        Soup::new(Config {
+            world,
+            ..Config::default()
+        })
+    }
+
     #[test]
     fn threads_never_change_a_run() {
-        for world in [
-            World::Mixed { programs: 512 },
-            World::Grid {
-                width: 32,
-                height: 16,
-            },
-        ] {
+        for world in WORLDS {
             let grow = |threads| {
                 let pool = rayon::ThreadPoolBuilder::new().num_threads(threads);
                 pool.build().unwrap().install(|| {
-                    let mut soup = Soup::new(Config {
-                        world,
-                        ..Config::default()
-                    });
-                    (0..16).for_each(|_| soup.step());
-                    (soup.fingerprint(), soup.ops)
+                    let (mut soup, language) = (soup(world), Language::default());
+                    let mut energy = vec![1000; 512];
+                    for _ in 0..16 {
+                        soup.step();
+                        soup.step_with_state(&mut energy, |pair| {
+                            let tired = pair.random.is_multiple_of(10);
+                            let steps = if tired { 0 } else { *pair.state[0] };
+                            let ran = language.run(pair.tape, steps);
+                            *pair.state[0] -= ran;
+                            *pair.state[1] += ran;
+                            ran
+                        });
+                    }
+                    (soup.fingerprint(), soup.ops, energy)
                 })
             };
-            assert!(grow(1) == grow(2) && grow(1) == grow(7), "{world:?}");
+            let one = grow(1);
+            assert!(one == grow(2) && one == grow(7), "{world:?}");
         }
     }
 
     #[test]
-    fn tracing_never_changes_a_run() {
-        for world in [
-            World::Mixed { programs: 512 },
-            World::Grid {
-                width: 32,
-                height: 16,
-            },
-        ] {
-            for name in Language::names() {
-                let grow = |trace, late| {
-                    let language = Language::named(name).unwrap();
-                    let mut soup = Soup::new(Config {
-                        world,
-                        language,
-                        trace,
-                        ..Config::default()
-                    });
-                    for epoch in 0..16 {
-                        if late && epoch == 8 {
-                            soup.tokens = Some(vec![0; soup.bytes.len()]);
-                        }
-                        soup.step();
-                    }
-                    soup
-                };
-                let (plain, traced, late) =
-                    (grow(false, false), grow(true, false), grow(false, true));
-                assert!(
-                    plain.bytes == traced.bytes && plain.ops == traced.ops,
-                    "{name} {world:?}"
-                );
-                assert!(
-                    plain.bytes == late.bytes,
-                    "{name} {world:?}, traced from halfway"
-                );
-                let tokens = traced.tokens.unwrap();
-                assert!(
-                    tokens
-                        .iter()
-                        .zip(&traced.bytes)
-                        .all(|(t, b)| *t as u8 == *b),
-                    "{name}: stale tokens"
-                );
+    fn a_rule_sees_every_pair_once() {
+        for world in WORLDS {
+            let mut soup = soup(world);
+            soup.config.mutation = 0.0;
+            let before = soup.programs.clone();
+            let mut visits: Vec<(usize, u32)> = (0..512).map(|place| (place, 0)).collect();
+            soup.step_with_state(&mut visits, |pair| {
+                let [a, b] = pair.places;
+                assert!(pair.tape[..PROGRAM] == before[a] && pair.tape[PROGRAM..] == before[b]);
+                assert!(pair.state[0].0 == a && pair.state[1].0 == b);
+                pair.state.into_iter().for_each(|(_, visits)| *visits += 1);
+                // The two swap places.
+                pair.tape.rotate_left(PROGRAM);
+                3
+            });
+            let met = visits.iter().filter(|(_, visits)| *visits == 1).count();
+            let alone = visits.iter().filter(|(_, visits)| *visits == 0).count();
+            assert!(met + alone == 512 && met > 256, "{world:?}: {met} met");
+            assert_eq!(alone == 0, matches!(world, World::Mixed { .. }));
+            assert_eq!(soup.ops, 3 * met as u64 / 2);
+            let moved = soup
+                .programs
+                .iter()
+                .zip(&before)
+                .filter(|(now, then)| now != then);
+            assert_eq!(
+                moved.count(),
+                met,
+                "{world:?}: a program moved without a meeting"
+            );
+        }
+    }
+
+    #[test]
+    fn every_meeting_has_its_own_random_number() {
+        for world in WORLDS {
+            let (mut soup, mut seen) = (soup(world), HashSet::new());
+            let mut drawn = vec![0; 512];
+            for _ in 0..8 {
+                soup.step_with_state(&mut drawn, |pair| {
+                    *pair.state[0] = pair.random;
+                    1
+                });
+                seen.extend(drawn.iter().copied().filter(|number| *number > 0));
             }
+            // The soup counts one instruction per meeting.
+            assert_eq!(seen.len() as u64, soup.ops, "{world:?}");
         }
     }
 }

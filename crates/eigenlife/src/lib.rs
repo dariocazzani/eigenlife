@@ -29,7 +29,7 @@ pub mod trace;
 
 pub use language::{Language, Role};
 pub use metrics::{Metrics, ALIVE};
-pub use soup::{Config, Soup, World, MUTATION};
+pub use soup::{Config, Meeting, Soup, World, MUTATION};
 
 /// Bytes in a program.
 pub const PROGRAM: usize = 64;

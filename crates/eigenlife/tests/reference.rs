@@ -20,7 +20,7 @@ fn grow(language: &str, world: World, seed: u64, planted: &[u8]) -> Soup {
         seed,
         ..Config::default()
     });
-    soup.bytes[..planted.len()].copy_from_slice(planted);
+    soup.programs[0][..planted.len()].copy_from_slice(planted);
     (0..65).for_each(|_| soup.step());
     soup
 }
@@ -64,7 +64,8 @@ fn living_soup() {
     let soup = grow("bff_noheads", MIXED, 22, replicator);
     assert_eq!(soup.fingerprint(), 0xbc90_c48f_0586_3025);
     assert_eq!(soup.ops, 51_088_960);
-    assert_eq!(soup.replicators().len(), 748);
+    let found = soup.replicators(|tape| soup.config.language.run(tape, 8192));
+    assert_eq!(found.len(), 748);
 }
 
 /// The hand-written replicators do copy themselves, in every language.
@@ -74,7 +75,7 @@ fn replicators() {
         let language = Language::named(name).unwrap();
         for key in 0..20 {
             let program = language.replicator(key).unwrap();
-            let score = selfrep::score(&language, &program, key, 8192);
+            let score = selfrep::score(&program, key, |tape| language.run(tape, 8192));
             assert!(
                 score >= selfrep::REPLICATES,
                 "{name}, key {key}: score {score}"
